@@ -173,6 +173,8 @@ urlpatterns = [
     path('api/guest/quota', guest_views.api_guest_quota),
     path('api/guest/play/', guest_views.api_guest_play, name='api_guest_play'),
     path('api/guest/play', guest_views.api_guest_play),
+    path('api/guest/reward/', guest_views.api_guest_reward, name='api_guest_reward'),
+    path('api/guest/reward', guest_views.api_guest_reward),
     path('admin-dashboard/api-docs/', views.api_documentation_view, name='api_documentation'),
     # Android API endpoints — with and without trailing slash for app compat
     path('api/user/sync/', views.api_user_sync, name='api_user_sync'),

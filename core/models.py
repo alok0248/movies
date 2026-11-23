@@ -596,11 +596,13 @@ class Ad(models.Model):
 
 
 class AdUnit(models.Model):
-    """One banner unit from the AdMob account, managed from the Ads page.
+    """One AdMob unit from the account, managed from the Ads page.
 
     The app carries no compiled-in unit list: it receives the active rows here
-    with its normal ad config and shows each one on the surface it names, so a
-    new AdMob unit goes live by saving it here rather than by shipping a build.
+    with its normal ad config and serves each unit in the format the row names -
+    a banner or native card drawn inside a page, or a full-screen unit at the
+    break that format belongs to - so a new unit, or a switch from banner to
+    interstitial, goes live by saving it here rather than by shipping a build.
     """
 
     PLACEMENT_CHOICES = [
@@ -609,15 +611,41 @@ class AdUnit(models.Model):
         ('library', 'Downloads, watchlist, history, favourites'),
     ]
 
+    #: The AdMob formats a unit can be created for, as AdMob names them.
+    FORMAT_CHOICES = [
+        ('banner', 'Banner'),
+        ('native', 'Native advanced'),
+        ('interstitial', 'Interstitial'),
+        ('app_open', 'App open'),
+        ('rewarded', 'Rewarded'),
+        ('rewarded_interstitial', 'Rewarded interstitial'),
+    ]
+
+    #: Formats the app draws inside a page. Every other format takes the screen.
+    INLINE_FORMATS = ('banner', 'native')
+
+    #: What each format does, in the words the Ads page shows next to it.
+    FORMAT_HELP = {
+        'banner': 'A strip in the app layout; can renew on a timer.',
+        'native': 'A card that matches the app layout and sits inline with content.',
+        'interstitial': 'A full page at a natural break, such as opening a title.',
+        'app_open': 'A full page when the app opens or comes back to the foreground.',
+        'rewarded': 'A full page the viewer chooses to watch, in exchange for a reward.',
+        'rewarded_interstitial': 'A full page at a break that also pays the viewer a reward.',
+    }
+
     AD_UNIT_PATTERN = r'^ca-app-pub-\d{16}/\d{6,20}$'
 
     name = models.CharField(max_length=80, help_text="Internal name, e.g. testing")
     ad_unit_id = models.CharField(
         max_length=120, unique=True,
         help_text="AdMob ad unit ID, e.g. ca-app-pub-3676720856033816/3976174493")
+    format = models.CharField(
+        max_length=24, choices=FORMAT_CHOICES, default='banner',
+        help_text="The AdMob format this unit was created for.")
     placement = models.CharField(
         max_length=20, choices=PLACEMENT_CHOICES, default='home',
-        help_text="Which app surface shows this banner.")
+        help_text="Which page shows this unit. Banner and native units only.")
     refresh_seconds = models.PositiveIntegerField(
         default=60,
         help_text="Seconds between banner renewals. 30-120 suits AdMob; 0 turns automatic refresh off.")
@@ -634,6 +662,16 @@ class AdUnit(models.Model):
 
     def __str__(self):
         return self.name or self.ad_unit_id
+
+    @property
+    def is_inline(self):
+        """Whether the app draws this unit inside a page instead of full screen."""
+        return self.format in self.INLINE_FORMATS
+
+    @property
+    def format_help(self):
+        """What this format does, for the Ads page hint under the field."""
+        return self.FORMAT_HELP.get(self.format, '')
 
     def clean(self):
         import re
@@ -4348,6 +4386,12 @@ class GuestPlayQuota(models.Model):
     device_id = models.CharField(max_length=100, unique=True)
     plays_used = models.PositiveIntegerField(default=0)
     limit = models.PositiveIntegerField(default=10)
+    #: Plays granted on top of the admin allowance by watching a rewarded ad.
+    #: Kept apart from ``limit`` so an admin allowance change does not wipe them.
+    bonus_plays = models.PositiveIntegerField(default=0)
+    #: Rewarded plays already granted on ``reward_date``; the daily cap counts these.
+    rewards_today = models.PositiveIntegerField(default=0)
+    reward_date = models.DateField(null=True, blank=True)
     first_seen_at = models.DateTimeField(auto_now_add=True)
     last_play_at = models.DateTimeField(null=True, blank=True)
     last_email = models.EmailField(blank=True, default='')
@@ -4359,11 +4403,16 @@ class GuestPlayQuota(models.Model):
         verbose_name_plural = 'Guest play quotas'
 
     @property
+    def allowance(self):
+        """The admin allowance plus every rewarded play this device has earned."""
+        return self.limit + self.bonus_plays
+
+    @property
     def remaining(self):
-        return max(0, self.limit - self.plays_used)
+        return max(0, self.allowance - self.plays_used)
 
     def __str__(self):
-        return '%s %d/%d' % (self.device_id, self.plays_used, self.limit)
+        return '%s %d/%d' % (self.device_id, self.plays_used, self.allowance)
 
 
 class IPLocation(models.Model):

@@ -1904,6 +1904,56 @@ def ajax_get_autoclick_ads(request):
 
 
 # Ad views
+def _ad_unit_payload():
+    """The AdMob unit catalogue the app serves, in the Ads page's order.
+
+    Each row carries the format the unit was created for, so the app can draw a
+    banner or native card inside a page and open the rest full screen at the
+    break that format belongs to, and the interval to renew an inline unit at.
+    Only units that are switched on are published.
+    """
+    return [
+        {
+            'id': unit.id,
+            'name': unit.name,
+            'ad_unit_id': unit.ad_unit_id,
+            'format': unit.format,
+            'placement': unit.placement,
+            'refresh': int(unit.refresh_seconds or 0),
+        }
+        for unit in AdUnit.objects.filter(is_active=True).order_by('order', 'name')
+    ]
+
+
+def _ad_unit_format_summary(units):
+    """How many AdMob units of each format exist, and how many of those are on.
+
+    The Ads page shows one row per format so an administrator can see which
+    formats are live and how many units each of them has, without reading the
+    whole table.
+    """
+    counted = {}
+    for unit in units:
+        row = counted.setdefault(unit.format, {'enabled': 0, 'total': 0})
+        row['total'] += 1
+        if unit.is_active:
+            row['enabled'] += 1
+    summary = []
+    for key, label in AdUnit.FORMAT_CHOICES:
+        row = counted.get(key)
+        if not row:
+            continue
+        summary.append({
+            'key': key,
+            'label': label,
+            'enabled': row['enabled'],
+            'total': row['total'],
+            'help': AdUnit.FORMAT_HELP.get(key, ''),
+            'is_inline': key in AdUnit.INLINE_FORMATS,
+        })
+    return summary
+
+
 def _ad_inventory():
     """One row per ad unit from every ad source, active units first.
 
@@ -1927,8 +1977,9 @@ def _ad_inventory():
             'kind_label': 'App ad unit',
             'id': unit.id,
             'name': unit.name or unit.ad_unit_id,
-            'detail': 'AdMob banner · %s · refresh %s' % (
-                unit.get_placement_display(),
+            'detail': 'AdMob %s · %s · refresh %s' % (
+                unit.get_format_display(),
+                unit.get_placement_display() if unit.is_inline else 'full screen',
                 '%ss' % unit.refresh_seconds if unit.refresh_seconds else 'off'),
             'is_active': unit.is_active,
             'edit_url': reverse('ad_list') + '?unit=%d#app-units' % unit.id,
@@ -2009,9 +2060,13 @@ def ad_list(request):
         })
     edit_unit_id = (request.GET.get('unit') or '').strip()
     edit_unit = AdUnit.objects.filter(id=int(edit_unit_id)).first() if edit_unit_id.isdigit() else None
+    app_units = list(AdUnit.objects.all().order_by('order', 'name'))
     return render(request, 'core/ad_list.html', {
         'ads': ads,
-        'app_units': AdUnit.objects.all().order_by('order', 'name'),
+        'app_units': app_units,
+        'unit_formats': _ad_unit_format_summary(app_units),
+        'app_unit_formats': AdUnit.FORMAT_CHOICES,
+        'app_unit_format_help': AdUnit.FORMAT_HELP,
         'unit_form': AdUnitForm(instance=edit_unit),
         'editing_unit': edit_unit,
         'inventory': inventory,
@@ -6824,19 +6879,7 @@ def android_app_endpoint(request, app_slug):
                 'library': bool(ad_site.ads_mobile_show_home),
                 'detail': bool(ad_site.ads_mobile_show_detail),
             }
-            # The AdMob banner catalogue from the Ads page. The app shows these
-            # units on the surface each row names and renews them at the given
-            # interval, so adding a unit needs no app release.
-            ads1['units'] = [
-                {
-                    'id': unit.id,
-                    'name': unit.name,
-                    'ad_unit_id': unit.ad_unit_id,
-                    'placement': unit.placement,
-                    'refresh': int(unit.refresh_seconds or 0),
-                }
-                for unit in AdUnit.objects.filter(is_active=True).order_by('order', 'name')
-            ]
+            ads1['units'] = _ad_unit_payload()
             response_payload['ads1'] = ads1
     # Cache the catalog payload for 5 minutes; the per-build switches are merged
     # only into the response, never into the cache.

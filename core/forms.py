@@ -460,15 +460,22 @@ class AdForm(forms.ModelForm):
 
 
 class AdUnitForm(forms.ModelForm):
-    """One AdMob banner unit for the app, saved from the Ads page."""
+    """One AdMob unit for the app, saved from the Ads page.
+
+    Every AdMob format is managed here: pick the format the unit was created
+    for, paste its unit ID and say whether it is served. A banner or native unit
+    also names the page it appears on.
+    """
 
     class Meta:
         model = AdUnit
-        fields = ['name', 'ad_unit_id', 'placement', 'refresh_seconds', 'is_active', 'order']
+        fields = ['name', 'ad_unit_id', 'format', 'placement',
+                  'refresh_seconds', 'is_active', 'order']
         labels = {
             'name': 'Ad unit name',
             'ad_unit_id': 'Ad unit ID',
-            'placement': 'Where it shows in the app',
+            'format': 'AdMob format',
+            'placement': 'Where it shows in the app (banner and native)',
             'refresh_seconds': 'Refresh every (seconds)',
             'is_active': 'Serve this unit',
             'order': 'Rotation order',
@@ -478,12 +485,21 @@ class AdUnitForm(forms.ModelForm):
             'ad_unit_id': forms.TextInput(attrs={
                 'class': 'form-control',
                 'placeholder': 'ca-app-pub-3676720856033816/3976174493'}),
+            'format': forms.Select(attrs={'class': 'form-select'}),
             'placement': forms.Select(attrs={'class': 'form-select'}),
             'refresh_seconds': forms.NumberInput(attrs={
                 'class': 'form-control', 'min': '0', 'max': '600', 'step': '5'}),
             'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
             'order': forms.NumberInput(attrs={'class': 'form-control', 'min': '0', 'step': '1'}),
         }
+
+    def clean_format(self):
+        """Reject a format the app has no way to serve."""
+        value = (self.cleaned_data.get('format') or '').strip()
+        allowed = dict(AdUnit.FORMAT_CHOICES)
+        if value not in allowed:
+            raise forms.ValidationError('Choose one of: %s.' % ', '.join(allowed.values()))
+        return value
 
 
 class AppVersionPolicyForm(forms.ModelForm):

@@ -171,11 +171,24 @@
             <span class="badge bg-secondary">{{ app_units|length }} configured</span>
         </div>
         <p class="text-muted mb-3">
-            The Android app downloads this list with its ad config and shows each unit on the surface
-            named here, renewing it at the interval you set. Add as many AdMob banner units as you like:
-            a saved unit is picked up by the app within five minutes, with no app release.
-            Amazon affiliate cards are unaffected by this list and keep running from their own page.
+            The Android app downloads this list with its ad config and serves each unit in the format
+            named here: banner and native units are drawn inside the pages you pick and renew at the
+            interval you set, while interstitial, app open, rewarded and rewarded interstitial units
+            open full screen at the break that format belongs to, whenever one is switched on. Add as
+            many units of each format as you like - the app picks the list up within five minutes,
+            with no app release. Amazon affiliate cards are unaffected by this list and keep running
+            from their own page.
         </p>
+        {% if unit_formats %}
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            {% for row in unit_formats %}
+            <span class="adm-badge {% if row.enabled %}is-ok{% else %}is-off{% endif %}"
+                  title="{{ row.help }}">
+                {{ row.label }}: {{ row.enabled }} on{% if row.total != row.enabled %} of {{ row.total }}{% endif %}
+            </span>
+            {% endfor %}
+        </div>
+        {% endif %}
 
         <div class="adm-card mb-4">
             <div class="adm-card-body">
@@ -222,6 +235,7 @@
                 <thead>
                     <tr>
                         <th>Name</th>
+                        <th>Format</th>
                         <th>Ad unit ID</th>
                         <th>Where in the app</th>
                         <th>Refresh</th>
@@ -233,10 +247,19 @@
                     {% for unit in app_units %}
                     <tr>
                         <td>{{ unit.name|default:"&mdash;" }}</td>
+                        <td>
+                            <span class="adm-badge {% if unit.is_inline %}is-ok{% else %}is-primary{% endif %}"
+                                  title="{{ unit.format_help }}">{{ unit.get_format_display }}</span>
+                        </td>
                         <td class="small"><code>{{ unit.ad_unit_id }}</code></td>
-                        <td class="small text-muted">{{ unit.get_placement_display }}</td>
                         <td class="small text-muted">
-                            {% if unit.refresh_seconds %}{{ unit.refresh_seconds }}s{% else %}off{% endif %}
+                            {% if unit.is_inline %}{{ unit.get_placement_display }}
+                            {% else %}<span title="Shown full screen at the break this format belongs to.">Full screen</span>{% endif %}
+                        </td>
+                        <td class="small text-muted">
+                            {% if not unit.is_inline %}&mdash;
+                            {% elif unit.refresh_seconds %}{{ unit.refresh_seconds }}s
+                            {% else %}off{% endif %}
                         </td>
                         <td>
                             {% if unit.is_active %}<span class="adm-badge is-ok">Enabled</span>{% else %}<span class="adm-badge is-off">Disabled</span>{% endif %}
@@ -255,7 +278,7 @@
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="6" class="text-center text-muted">No app ad units yet. Add your first AdMob banner above.</td>
+                        <td colspan="7" class="text-center text-muted">No app ad units yet. Add your first AdMob unit above.</td>
                     </tr>
                     {% endfor %}
                 </tbody>
