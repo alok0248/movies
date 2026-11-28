@@ -23,6 +23,10 @@ GUNICORN="$PROD/venv/bin/gunicorn"
 running() { pgrep -f "gunicorn .*:${PORT}" | head -1; }
 
 sync_code() {
+    # Nothing may hold the staging copy while it is refreshed. A live connection
+    # during the backup turns the whole 355 MB copy into WAL growth, and the
+    # previous run's instance would keep serving the old code alongside it.
+    stop >/dev/null 2>&1 || true
     if [ ! -d "$STAGE/.git" ]; then
         git clone --shared "$PROD" "$STAGE" >/dev/null 2>&1
         echo "staging: cloned"
@@ -93,7 +97,14 @@ case "${1:-status}" in
     restart) sync_code; start ;;
     smoke)
         cd "$STAGE"
-        "$PY" manage.py smoke_test --base-url "http://127.0.0.1:${PORT}" --host "$HOST"
+        status=0
+        "$PY" manage.py smoke_test --base-url "http://127.0.0.1:${PORT}" --host "$HOST" || status=$?
+        # Staging exists to prove a release, not to serve one. Leaving the copy
+        # running between deploys keeps a second site alive on :8001, its own
+        # 355 MB database open, and the shared media/static links held by a
+        # process nobody asked for. Stop it whether the suite passed or failed.
+        stop
+        exit "$status"
         ;;
     status)
         pid=$(running || true)
