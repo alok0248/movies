@@ -491,8 +491,11 @@ def user_messages_admin(request):
             messages.error(request, 'Keep the reply under %d characters.'
                            % MAX_USER_MESSAGE_LEN)
         else:
-            # The one-question CSAT rides on the human reply, once per thread.
-            reply = support_desk.ask_for_rating(row, request, reply)
+            # The one-question CSAT is opt-in: only a reply whose composer
+            # ticked "Ask for a rating" carries the link, and at most once per
+            # thread.
+            if (request.POST.get('ask_rating') or '').strip() == '1':
+                reply = support_desk.ask_for_rating(row, request, reply)
             row.reply_body = reply
             row.replied_at = timezone.now()
             row.replied_by = getattr(request.user, 'username', '') or ''

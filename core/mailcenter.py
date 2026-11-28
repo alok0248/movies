@@ -614,7 +614,11 @@ def _reply_from_center(request):
     elif len(reply) > MAX_USER_MESSAGE_LEN:
         messages.error(request, 'Keep the reply under %d characters.' % MAX_USER_MESSAGE_LEN)
     else:
-        reply = support_desk.ask_for_rating(row, request, reply)
+        # The CSAT question is opt-in: it only rides on the reply when the
+        # composer ticked "Ask for a rating", so a plain answer never ends with
+        # a rating link the operator did not choose to send.
+        if (request.POST.get('ask_rating') or '').strip() == '1':
+            reply = support_desk.ask_for_rating(row, request, reply)
         row.reply_body = reply
         row.replied_at = timezone.now()
         row.replied_by = getattr(request.user, 'username', '') or ''

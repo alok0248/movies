@@ -475,6 +475,11 @@
                                   placeholder="Write the answer to {{ active.display_user }}"></textarea>
                         <div class="um-composer-foot">
                             <span class="um-hint" id="um-hint">{% if reply_target.replied_at %}This answer replaces the one already sent.{% else %}Answering their latest message.{% endif %} Ctrl + Enter sends.{% if active.is_registered %} The app shows it in their inbox.{% else %} The app shows it in their thread.{% endif %}</span>
+                            <label class="um-hint" style="display:inline-flex;align-items:center;gap:.3rem;cursor:pointer"
+                                   title="Add the one-question rating link to this reply">
+                                <input type="checkbox" name="ask_rating" value="1">
+                                Ask for a rating
+                            </label>
                             <span class="um-count" id="um-count">0/2000</span>
                             <button class="adm-cta" type="submit"><span>Send reply</span><span class="adm-cta-ico"><i class="far fa-paper-plane"></i></span></button>
                         </div>

@@ -299,6 +299,10 @@
                               placeholder="Reply to {{ active.display_user }} — this reaches the app inbox."></textarea>
                     <div class="ml-reply-foot">
                         <button class="ml-send" type="submit"><i class="fas fa-reply"></i> Send reply</button>
+                        <label class="ml-ask" title="Add the one-question rating link to this reply">
+                            <input type="checkbox" name="ask_rating" value="1">
+                            Ask for a rating
+                        </label>
                         {% for canned in canned_replies %}
                         <button class="ml-chip-btn" type="button" data-canned="{{ canned.body|escape }}"
                                 title="{{ canned.title }}">{{ canned.title|truncatechars:26 }}</button>
