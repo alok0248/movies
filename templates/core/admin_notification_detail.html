@@ -70,12 +70,10 @@
             <i class="fas fa-chart-line"></i> {{ note.app.name|default:note.app.slug|truncatechars:18 }}
         </a>
         {% endif %}
-        {% if not delivered_total %}
         <a class="adm-btn is-sm" href="{% url 'notification_edit' note.id %}?next={{ request.get_full_path|urlencode }}"
-           title="No device has fetched this message yet">
+           title="{% if delivered_total %}Already fetched - the text can no longer change{% else %}No device has fetched this message yet{% endif %}">
             <i class="fas fa-pen"></i> Edit
         </a>
-        {% endif %}
         <form method="post" action="{% url 'notification_toggle' note.id %}" class="d-inline">
             {% csrf_token %}
             <input type="hidden" name="next" value="{{ request.get_full_path }}">

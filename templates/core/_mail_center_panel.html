@@ -464,13 +464,11 @@
                     </div>
                 </div>
                 <div class="ml-pane-actions">
-                    {% if not active_note.delivered %}
                     <a class="ml-chip-btn" href="{% url 'notification_edit' active_note.id %}?next={{ request.get_full_path|urlencode }}"
                        style="text-decoration:none;white-space:nowrap"
-                       title="No device has fetched this message yet">
+                       title="{% if active_note.delivered %}Already fetched - the text can no longer change{% else %}No device has fetched this message yet{% endif %}">
                         <i class="fas fa-pen"></i> Edit
                     </a>
-                    {% endif %}
                     <form method="post" action="{% url 'notification_toggle' active_note.id %}" style="margin:0">
                         {% csrf_token %}
                         <input type="hidden" name="next" value="{{ request.get_full_path }}">

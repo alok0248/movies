@@ -254,12 +254,13 @@ def notification_edit(request, notification_id):
     """
     note = get_object_or_404(AppNotification, id=notification_id)
     fetched = note.recipients.exclude(delivered_at=None).count()
+    total = note.recipients.count()
 
     back = (request.POST.get('next') or request.GET.get('next') or '').strip()
     if not (back.startswith('/') and not back.startswith('//')):
         back = reverse('notification_detail', args=[note.id])
 
-    if fetched:
+    if fetched and request.method == 'POST':
         messages.error(
             request,
             '"%s" was already fetched by %d device%s, so it can no longer be '
@@ -293,6 +294,12 @@ def notification_edit(request, notification_id):
     return render(request, 'core/admin_notification_edit.html', {
         'note': note,
         'next': back,
+        # The page stays reachable once a device has fetched the message, so the
+        # action is never a missing button: it explains the lock and offers the
+        # stop switch instead of a form that cannot save.
+        'locked': bool(fetched),
+        'fetched': fetched,
+        'total': total,
     })
 
 

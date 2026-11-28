@@ -1,9 +1,10 @@
 {% extends 'core/admin_base.html' %}
-{% block title %}Edit {{ note.title }} - Notification{% endblock %}
+{% block title %}{% if locked %}Locked: {% endif %}{{ note.title }} - Notification{% endblock %}
 {% block admin_content %}
 <style>
     /* Corrections only: no device has fetched this message, so the fields below
-       are the copy every phone will get on its next sync. */
+       are the copy every phone will get on its next sync. Once a device has it,
+       the same page explains the lock and offers the stop switch instead. */
     .ne-top { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
     .ne-back { font-size: .74rem; color: var(--text-3); }
     .ne-title { font-size: 1.18rem; font-weight: 700; letter-spacing: -.01em; margin: 0 0 .3rem; color: var(--text); }
@@ -20,6 +21,16 @@
     .ne-form textarea:focus { outline: none; border-color: var(--brand); }
     .ne-form textarea { min-height: 150px; resize: vertical; line-height: 1.5; }
     .ne-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .35rem; }
+    .ne-lock {
+        display: flex; gap: .6rem; align-items: flex-start; max-width: 640px;
+        padding: .7rem .85rem; border-radius: 11px; margin-bottom: .9rem;
+        background: rgba(217,119,6,.12); color: var(--text); font-size: .8rem; line-height: 1.5;
+        box-shadow: inset 0 0 0 1px rgba(217,119,6,.35);
+    }
+    .ne-lock i { color: #d97706; margin-top: .15rem; }
+    .ne-readonly { display: grid; gap: .55rem; max-width: 640px; }
+    .ne-readonly b { font-size: .7rem; letter-spacing: .07em; text-transform: uppercase; color: var(--text-3); }
+    .ne-readonly p { margin: 0; font-size: .84rem; white-space: pre-wrap; color: var(--text); }
 </style>
 
 <div class="ne-top mb-2">
@@ -29,6 +40,46 @@
 </div>
 
 <div class="adm-card">
+    {% if locked %}
+    <h2 class="ne-title">Edit notification</h2>
+    <div class="ne-lock">
+        <i class="fas fa-lock"></i>
+        <div>
+            This message was already fetched by <b>{{ fetched }}</b> of <b>{{ total }}</b>
+            device{{ total|pluralize }}. Those phones hold their own copy, so its text can no
+            longer be changed here. If it should stop reaching the others, turn it off.
+        </div>
+    </div>
+
+    <div class="ne-readonly">
+        <div>
+            <b>Title</b>
+            <p>{{ note.title }}</p>
+        </div>
+        <div>
+            <b>Body</b>
+            <p>{{ note.body|default:"(no body)" }}</p>
+        </div>
+        {% if note.link_url %}
+        <div>
+            <b>Link</b>
+            <p>{{ note.link_url }}</p>
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="ne-actions" style="margin-top:1rem">
+        <form method="post" action="{% url 'notification_toggle' note.id %}" style="margin:0">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ next }}">
+            <button type="submit" class="adm-btn{% if note.is_active %} is-quiet{% endif %}">
+                <i class="fas {% if note.is_active %}fa-eye-slash{% else %}fa-eye{% endif %}"></i>
+                {% if note.is_active %}Turn off{% else %}Turn on{% endif %}
+            </button>
+        </form>
+        <a class="adm-btn is-quiet" href="{{ next }}">Back</a>
+    </div>
+    {% else %}
     <h2 class="ne-title">Edit notification</h2>
     <div class="ne-sub">
         No device has fetched this message yet, so its text can still be corrected.
@@ -62,5 +113,6 @@
             <a class="adm-btn is-quiet" href="{{ next }}">Cancel</a>
         </div>
     </form>
+    {% endif %}
 </div>
 {% endblock %}
