@@ -1,6 +1,7 @@
 from django.contrib import admin
 from .models import (AppRemoteConfig, CatalogueLinkCheck, CatalogueTitleHealth,
-                     SiteSettings, ContentRow, WatchList, TMDBMovie, TMDBTV, TMDBGenre, NavbarItem, PlayerConfiguration, AndroidApp, AndroidAppAccessLog, AndroidAppBuildLog, AndroidAppFailedAttempt, AndroidAppDevice, AndroidAppDailyUniqueVisitor, AndroidAppDeviceVisit, AndroidAppLog, WebsiteVisitor, WebsiteVisitorVisit, AmazonAffiliateProduct)
+                     SiteSettings, ContentRow, WatchList, TMDBMovie, TMDBTV, TMDBGenre, NavbarItem, PlayerConfiguration, AndroidApp, AndroidAppAccessLog, AndroidAppBuildLog, AndroidAppFailedAttempt, AndroidAppDevice, AndroidAppDailyUniqueVisitor, AndroidAppDeviceVisit, AndroidAppLog, WebsiteVisitor, WebsiteVisitorVisit, AmazonAffiliateProduct,
+                     EmailSuppression, NotificationRevision, NotificationLinkClick)
 
 
 @admin.register(AppRemoteConfig)
@@ -252,3 +253,38 @@ class PlayerConfigurationAdmin(admin.ModelAdmin):
     list_filter = ('media_type', 'is_active', 'use_for_android')
     list_editable = ('order', 'is_active')
     search_fields = ('name',)
+
+
+@admin.register(EmailSuppression)
+class EmailSuppressionAdmin(admin.ModelAdmin):
+    """Opt-outs and hard bounces: the addresses a campaign must skip."""
+
+    list_display = ('email', 'reason', 'is_active', 'created_at')
+    list_filter = ('reason', 'is_active')
+    search_fields = ('email', 'detail')
+    ordering = ('-created_at',)
+
+
+@admin.register(NotificationRevision)
+class NotificationRevisionAdmin(admin.ModelAdmin):
+    """Earlier wording of an edited notification, read-only by design."""
+
+    list_display = ('notification', 'title', 'edited_by', 'created_at')
+    search_fields = ('title', 'body')
+    readonly_fields = ('notification', 'title', 'body', 'link_url',
+                       'edited_by', 'created_at')
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(NotificationLinkClick)
+class NotificationLinkClickAdmin(admin.ModelAdmin):
+    """Taps on a notification's link, one row per recipient."""
+
+    list_display = ('notification', 'email', 'created_at')
+    search_fields = ('email',)
+    readonly_fields = ('notification', 'email', 'created_at')
+
+    def has_add_permission(self, request):
+        return False

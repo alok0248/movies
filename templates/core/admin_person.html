@@ -1,0 +1,105 @@
+{% extends 'core/admin_base.html' %}
+{% block title %}{{ address }} · Person{% endblock %}
+
+{% block content %}
+<style>
+    .po-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:1rem; }
+    .po-card { background:var(--adm-card, #fff); border:1px solid rgba(0,0,0,.08); border-radius:12px; padding:1rem; }
+    .po-card h3 { font-size:.82rem; text-transform:uppercase; letter-spacing:.06em; margin:0 0 .6rem; opacity:.65; }
+    .po-row { display:flex; justify-content:space-between; gap:.75rem; padding:.3rem 0; border-bottom:1px solid rgba(0,0,0,.05); font-size:.9rem; }
+    .po-row:last-child { border-bottom:0; }
+    .po-muted { opacity:.6; font-size:.8rem; }
+    .po-stats { display:flex; flex-wrap:wrap; gap:.5rem; margin-bottom:1rem; }
+    .po-stat { background:rgba(0,0,0,.04); border-radius:999px; padding:.3rem .7rem; font-size:.82rem; }
+</style>
+
+<div class="d-flex align-items-center justify-content-between mb-2">
+    <div>
+        <h2 style="margin:0">{{ address }}</h2>
+        <div class="po-muted">
+            {% if profile %}{{ profile.display_name|default:"(no name)" }} · {% if profile.is_subscribed %}subscribed{% else %}free plan{% endif %}{% if profile.block_mode %} · blocked ({{ profile.get_block_mode_display }}){% endif %}
+            {% else %}No synced account{% endif %}
+        </div>
+    </div>
+    <a class="adm-btn is-sm" href="{% url 'mail_center' %}?folder=inbox&amp;q={{ address|urlencode }}">
+        <i class="fas fa-inbox"></i> Their inbox
+    </a>
+</div>
+
+<div class="po-stats">
+    <span class="po-stat">Mail sent {{ totals.sent }}</span>
+    <span class="po-stat">Mail failed {{ totals.failed }}</span>
+    <span class="po-stat">Mail read {{ totals.read }}</span>
+    <span class="po-stat">Notifications {{ totals.notes }}</span>
+    <span class="po-stat">Notification opens {{ totals.opened }}</span>
+    <span class="po-stat">Link taps {{ totals.clicked }}</span>
+    <span class="po-stat">Messages {{ totals.messages }}</span>
+</div>
+
+{% if suppression or subscriber %}
+<div class="po-card mb-2">
+    <h3>Consent</h3>
+    {% if subscriber %}
+    <div class="po-row"><span>Newsletter record</span>
+        <span>{% if subscriber.unsubscribed_at %}unsubscribed {{ subscriber.unsubscribed_at|date:"d M Y" }}{% else %}active{% endif %}</span></div>
+    {% endif %}
+    {% if suppression %}
+    <div class="po-row"><span>Suppression</span>
+        <span>{{ suppression.get_reason_display }} · {{ suppression.detail|truncatechars:60 }}</span></div>
+    {% endif %}
+</div>
+{% endif %}
+
+<div class="po-grid">
+    <div class="po-card">
+        <h3>Devices</h3>
+        {% for dev in devices %}
+        <div class="po-row">
+            <span>{{ dev.device_model|default:dev.device_id|truncatechars:26 }}</span>
+            <span class="po-muted">{{ dev.app_version|default:"-" }} · {{ dev.last_seen_at|date:"d M H:i" }}</span>
+        </div>
+        {% empty %}<div class="po-muted">No devices recorded.</div>{% endfor %}
+    </div>
+
+    <div class="po-card">
+        <h3>Support threads</h3>
+        {% for t in tickets %}
+        <div class="po-row">
+            <span>{% if t.rating is not None %}CSAT {{ t.rating|yesno:"helpful,not helpful" }}{% else %}no rating{% endif %}</span>
+            <span class="po-muted">{{ t.created_at|date:"d M Y" }}{% if t.assigned_to %} · {{ t.assigned_to }}{% endif %}</span>
+        </div>
+        {% empty %}<div class="po-muted">No support conversations.</div>{% endfor %}
+    </div>
+
+    <div class="po-card">
+        <h3>Recent mail</h3>
+        {% for row in sends %}
+        <div class="po-row">
+            <span>{{ row.subject|truncatechars:34 }}</span>
+            <span class="po-muted">{{ row.get_status_display }} · {{ row.created_at|date:"d M H:i" }}</span>
+        </div>
+        {% empty %}<div class="po-muted">No mail sent.</div>{% endfor %}
+    </div>
+
+    <div class="po-card">
+        <h3>Recent notifications</h3>
+        {% for rec in notes %}
+        <div class="po-row">
+            <span>{{ rec.notification.title|truncatechars:34 }}</span>
+            <span class="po-muted">{% if rec.read_at %}read{% elif rec.delivered_at %}delivered{% else %}not fetched{% endif %}</span>
+        </div>
+        {% empty %}<div class="po-muted">No notifications.</div>{% endfor %}
+    </div>
+
+    <div class="po-card" style="grid-column: 1 / -1">
+        <h3>Messages from them</h3>
+        {% for msg in messages %}
+        <div style="padding:.45rem 0;border-bottom:1px solid rgba(0,0,0,.05)">
+            <div class="po-muted">{{ msg.created_at|date:"d M Y H:i" }} · {{ msg.get_kind_display }}{% if msg.replied_at %} · answered{% else %} · waiting{% endif %}</div>
+            <div>{{ msg.body|truncatechars:240 }}</div>
+            {% if msg.reply_body %}<div class="po-muted"><b>Reply:</b> {{ msg.reply_body|truncatechars:200 }}</div>{% endif %}
+        </div>
+        {% empty %}<div class="po-muted">They have never written in.</div>{% endfor %}
+    </div>
+</div>
+{% endblock %}

@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
+from django.contrib.auth.models import User
 from django.core.mail import EmailMessage
 from django.core.paginator import Paginator
 from django.db.models import Count, Max, Q
@@ -40,7 +41,8 @@ from django.views.decorators.http import require_POST
 from .audit import log_action
 from .models import (AccountDevice, AndroidApp, AppNotification,
                      AppNotificationRecipient, EmailAddress, EmailSendLog,
-                     SyncedUser, UserMessage)
+                     EmailSuppression, Subscriber, SupportTicket, SyncedUser,
+                     UserMessage)
 
 # One compose request sends at most this many mails. A campaign larger than
 # that is written in full as ``pending`` and the rest is drained by "retry
@@ -51,12 +53,33 @@ MAX_SEND_PER_REQUEST = 150
 # audience instead of carting thousands of rows through a form.
 MAX_CAMPAIGN_RECIPIENTS = 5000
 
+# The third audience keeps its stored key for compatibility, but its label says
+# what it means: a free-plan user, not someone who opted out of mail. Opt-outs
+# are honoured separately for every bulk audience (see ``_blocked_emails``).
 AUDIENCES = [
     ('all', 'All users'),
     ('subscribed', 'Subscribed users'),
-    ('unsubscribed', 'Unsubscribed users'),
+    ('unsubscribed', 'Free-plan users (no subscription)'),
     ('selected', 'Selected users'),
 ]
+
+# SMTP rejections that will never succeed on a retry. A policy rejection (5.7.x)
+# is included: repeating it only damages the sending domain.
+_PERMANENT_FAILURES = (
+    'user unknown', 'does not exist', 'no such user', 'unknown user',
+    'invalid recipient', 'recipient address rejected', 'mailbox unavailable',
+    'no mailbox', 'address rejected', '5.1.0', '5.1.1', '5.1.2', '5.1.3',
+    '5.1.6', '5.2.1', '5.4.1', '5.7.1',
+)
+
+# Mail clients that fetch an image from a server rather than when the reader
+# opens the message. Counting these as "read" inflates every open rate.
+_PREFETCH_AGENTS = (
+    'googleimageproxy', 'ggpht', 'yahoomailproxy', 'yahoo!-proxy',
+    'barracuda', 'proofpoint', 'mimecast', 'symantec', 'messagelabs',
+    'image proxy', 'imageproxy', 'bot', 'spider', 'preview', 'scanner',
+    'curl/', 'wget/', 'python-requests', 'go-http-client',
+)
 
 STATUS_LABELS = dict(EmailSendLog.STATUS_CHOICES)
 
@@ -100,11 +123,44 @@ def _dedupe(values):
     return out
 
 
+def _blocked_emails():
+    """Addresses a bulk send must skip: opted out, or a hard bounce.
+
+    ``Subscriber`` is the site's real opt-out record: an unsubscribe stamps
+    ``unsubscribed_at`` and flips ``is_active`` off, and either one is enough —
+    an address an admin deactivated has also asked, in effect, not to be mailed.
+    A suppression row is written for the same choice and for addresses SMTP has
+    permanently rejected. A selected audience is deliberately not filtered
+    here: naming one person is a deliberate act, not a bulk campaign.
+
+    One query per table, not one per recipient: the send loop loads this set
+    once per batch and passes it down, so a 5,000-recipient campaign cannot turn
+    into 10,000 scans of the subscriber list.
+    """
+    blocked = {e.strip().lower() for e in
+               EmailSuppression.objects.filter(is_active=True)
+               .values_list('email', flat=True) if e}
+    blocked |= {e.strip().lower() for e in
+                Subscriber.objects
+                .filter(Q(unsubscribed_at__isnull=False) | Q(is_active=False))
+                .values_list('email', flat=True) if e}
+    return blocked
+
+
+def _is_blocked(email, blocked=None):
+    address = (email or '').strip().lower()
+    if not address:
+        return False
+    blocked = _blocked_emails() if blocked is None else blocked
+    return address in blocked
+
+
 def _audience_emails(audience, selected):
     """Recipients for one audience, email side.
 
     ``selected`` accepts any address an admin typed (mail can go to someone who
     never installed the app); the app side restricts to synced users on its own.
+    Bulk audiences never include an address that opted out or hard-bounced.
     """
     if audience == 'selected':
         return _dedupe(selected)
@@ -113,7 +169,9 @@ def _audience_emails(audience, selected):
         qs = qs.filter(is_subscribed=True)
     elif audience == 'unsubscribed':
         qs = qs.filter(is_subscribed=False)
-    return _dedupe(list(qs.values_list('email', flat=True)))
+    emails = _dedupe(list(qs.values_list('email', flat=True)))
+    blocked = _blocked_emails()
+    return [e for e in emails if e.strip().lower() not in blocked]
 
 
 def _pick_address(purpose='notification'):
@@ -142,42 +200,90 @@ def _from_header(addr):
     return '%s <%s>' % (display, user_addr) if display else user_addr
 
 
-def _html_body(text, track_url):
-    """The HTML half of a campaign: readable paragraphs plus the read pixel."""
+def _html_body(text, track_url, unsubscribe_url=''):
+    """The HTML half of a campaign: readable paragraphs, the read pixel and the
+    opt-out. A campaign without a working unsubscribe link is not a campaign
+    the site should be sending."""
     paragraphs = ''.join(
         '<p style="margin:0 0 14px">%s</p>' % line.replace('&', '&amp;')
         .replace('<', '&lt;').replace('>', '&gt;').replace('\n', '<br>')
         for line in (text or '').strip().split('\n\n') if line.strip())
     pixel = ('<img src="%s" width="1" height="1" alt="" '
              'style="display:block;border:0">' % track_url) if track_url else ''
+    footer = ''
+    if unsubscribe_url:
+        footer = ('<p style="margin:22px 0 0;padding-top:14px;border-top:1px solid #e5e7eb;'
+                  'font-size:12px;color:#6b7280">You are receiving this because you '
+                  'have an account with us. '
+                  '<a href="%s" style="color:#6b7280">Unsubscribe from these emails</a>.'
+                  '</p>' % unsubscribe_url)
     return ('<!doctype html><html><body style="margin:0;padding:22px;'
             'font:15px/1.55 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;'
             'color:#1b1f25;background:#ffffff">'
-            '<div style="max-width:560px;margin:0 auto">%s</div>%s</body></html>'
-            % (paragraphs, pixel))
+            '<div style="max-width:560px;margin:0 auto">%s%s</div>%s</body></html>'
+            % (paragraphs, footer, pixel))
 
 
-def _attempt(row, addr, request):
-    """One send. Updates the row in place and never raises."""
+def _unsubscribe_url(request, email):
+    """The page that lets this recipient stop bulk mail, absolute for a mail client."""
+    try:
+        return request.build_absolute_uri(
+            reverse('unsubscribe_page') + '?email=' + quote(email or ''))
+    except Exception:
+        return ''
+
+
+def _note_permanent_failure(email, error):
+    """Remember an address SMTP will never accept, so retries stop trying."""
+    text = (error or '').lower()
+    if not any(hint in text for hint in _PERMANENT_FAILURES):
+        return False
+    if not (email or '').strip():
+        return False
+    EmailSuppression.objects.update_or_create(
+        email=(email or '').strip().lower(),
+        defaults={'reason': EmailSuppression.REASON_BOUNCED,
+                  'detail': (error or '')[:500], 'is_active': True})
+    return True
+
+
+def _attempt(row, addr, request, blocked=None):
+    """One send. Updates the row in place and never raises.
+
+    ``blocked`` is the consent set ``_send_batch`` loaded once for the whole
+    batch; without it a single-row send loads its own.
+    """
+    if _is_blocked(row.recipient, blocked):
+        row.status = EmailSendLog.STATUS_FAILED
+        row.error_message = ('Not sent: this address unsubscribed or bounced '
+                             'permanently.')
+        row.save(update_fields=['status', 'error_message'])
+        return False
     if addr is None:
         row.status = EmailSendLog.STATUS_FAILED
         row.error_message = 'No active SMTP address is configured.'
         row.save(update_fields=['status', 'error_message'])
         return False
+    unsubscribe_url = _unsubscribe_url(request, row.recipient)
     try:
         backend = addr.get_backend()
         mail = EmailMessage(subject=row.subject, body=row.body or '',
                             from_email=_from_header(addr), to=[row.recipient],
                             connection=backend)
+        if unsubscribe_url:
+            mail.extra_headers['List-Unsubscribe'] = '<%s>' % unsubscribe_url
+            mail.extra_headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
         if row.track_token:
             track_url = request.build_absolute_uri(
                 reverse('mail_track', args=[row.track_token]))
-            mail.attach_alternative(_html_body(row.body, track_url), 'text/html')
+            mail.attach_alternative(
+                _html_body(row.body, track_url, unsubscribe_url), 'text/html')
         mail.send(fail_silently=False)
     except Exception as exc:  # SMTP, DNS, auth, TLS — all land here
         row.status = EmailSendLog.STATUS_FAILED
         row.error_message = str(exc)[:2000]
         row.save(update_fields=['status', 'error_message'])
+        _note_permanent_failure(row.recipient, str(exc))
         return False
     row.status = EmailSendLog.STATUS_SENT
     row.error_message = ''
@@ -192,9 +298,10 @@ def _send_batch(batch, request, limit=MAX_SEND_PER_REQUEST):
     rows = list(EmailSendLog.objects.filter(
         batch=batch, status__in=[EmailSendLog.STATUS_PENDING,
                                  EmailSendLog.STATUS_FAILED]).order_by('id')[:limit])
+    blocked = _blocked_emails()
     sent = failed = 0
     for row in rows:
-        if _attempt(row, addr, request):
+        if _attempt(row, addr, request, blocked):
             sent += 1
         else:
             failed += 1
@@ -219,14 +326,20 @@ def _batch_rows(key):
     return EmailSendLog.objects.filter(batch=key)
 
 
-def _email_campaigns(limit=300):
+def _email_campaigns(limit=300, q=''):
     """Sent-list rows: one per compose batch, plus every single send.
 
     Without the singles the folder read "0 campaigns" on a database holding
-    hundreds of sends, because only the compose flow stamps a batch key.
+    hundreds of sends, because only the compose flow stamps a batch key. The
+    search is applied in the query, so it finds a send older than the page.
     """
+    batch_rows = EmailSendLog.objects.filter(batch__gt='')
+    single_rows = EmailSendLog.objects.filter(batch='')
+    if q:
+        batch_rows = batch_rows.filter(subject__icontains=q)
+        single_rows = single_rows.filter(subject__icontains=q)
     campaigns = list(
-        EmailSendLog.objects.filter(batch__gt='')
+        batch_rows
         .values('batch', 'audience')
         .annotate(
             subject=Max('subject'),
@@ -241,7 +354,7 @@ def _email_campaigns(limit=300):
         .order_by('-created')[:limit])
     for campaign in campaigns:
         campaign['single'] = False
-    for row in (EmailSendLog.objects.filter(batch='')
+    for row in (single_rows
                 .select_related('address').order_by('-created_at', '-id')[:limit]):
         got_read = row.read_at is not None
         got_delivered = row.delivered_at is not None or got_read
@@ -295,10 +408,25 @@ def _inapp_campaigns():
     return rows
 
 
+def _open_thread_count():
+    """Unanswered *conversations*, not messages.
+
+    The list beside this number is grouped into threads, so counting raw rows
+    made the badge say 9 while the list showed 4. A registered sender's thread
+    is the address; a guest's is the device.
+    """
+    waiting = UserMessage.objects.filter(replied_at=None)
+    registered = (waiting.exclude(email='').values('app_id', 'email')
+                  .distinct().count())
+    guests = (waiting.filter(email='').values('app_id', 'device_id')
+              .distinct().count())
+    return registered + guests
+
+
 def _folder_counts():
     """The numbers on the rail. Cheap aggregates, one query each."""
     return {
-        'inbox': UserMessage.objects.filter(replied_at=None).count(),
+        'inbox': _open_thread_count(),
         'sent': (EmailSendLog.objects.filter(batch__gt='')
                  .values('batch').distinct().count()
                  + EmailSendLog.objects.filter(batch='').count()),
@@ -320,7 +448,7 @@ def _stats():
         'campaigns': (base.filter(batch__gt='').values('batch').distinct().count()
                       + base.filter(batch='').count()),
         'inapp': AppNotification.objects.count(),
-        'inbox_open': UserMessage.objects.filter(replied_at=None).count(),
+        'inbox_open': _open_thread_count(),
         'inbox_total': UserMessage.objects.count(),
         'devices': AccountDevice.objects.count(),
         'users': SyncedUser.objects.exclude(email='').count(),
@@ -335,7 +463,17 @@ def _device_rows(q='', version=''):
     """
     rows = []
     seen = set()
-    for dev in AccountDevice.objects.order_by('-last_seen_at')[:2000]:
+    devices = AccountDevice.objects.all()
+    users = SyncedUser.objects.all()
+    if q:
+        needle = q.strip()
+        devices = devices.filter(
+            Q(email__icontains=needle) | Q(device_id__icontains=needle)
+            | Q(device_model__icontains=needle))
+        users = users.filter(
+            Q(email__icontains=needle) | Q(device_id__icontains=needle)
+            | Q(device_model__icontains=needle))
+    for dev in devices.order_by('-last_seen_at')[:2000]:
         key = ((dev.email or '').lower(), dev.device_id or '')
         seen.add(key)
         rows.append({
@@ -344,7 +482,7 @@ def _device_rows(q='', version=''):
             'app_version': dev.app_version or '',
             'last_seen': dev.last_seen_at, 'source': 'account device',
         })
-    for user in SyncedUser.objects.order_by('-last_synced_at')[:2000]:
+    for user in users.order_by('-last_synced_at')[:2000]:
         key = ((user.email or '').lower(), user.device_id or '')
         if key in seen:
             continue
@@ -354,12 +492,6 @@ def _device_rows(q='', version=''):
             'app_version': user.app_version or '',
             'last_seen': user.last_synced_at, 'source': 'account',
         })
-    if q:
-        needle = q.lower()
-        rows = [row for row in rows
-                if needle in (row['email'] or '').lower()
-                or needle in (row['device_id'] or '').lower()
-                or needle in (row['device_model'] or '').lower()]
     if version:
         rows = [row for row in rows if version in (row['app_version'] or '')]
     return rows
@@ -369,7 +501,9 @@ def _inbox_threads(q='', state='all', user_kind='all', kind='all'):
     """Conversations for the inbox list, newest first.
 
     Grouping is the support console's own (``notifications._group_conversations``)
-    so the two views can never disagree about what a thread is.
+    so the two views can never disagree about what a thread is. Each row also
+    carries its ticket's owner, tags and snooze, and the waiting view leaves out
+    the threads an admin has put back for later.
     """
     from .notifications import CONVERSATION_WINDOW, _group_conversations
 
@@ -387,8 +521,68 @@ def _inbox_threads(q='', state='all', user_kind='all', kind='all'):
     if q:
         rows = rows.filter(Q(body__icontains=q) | Q(reply_body__icontains=q)
                            | Q(email__icontains=q) | Q(device_id__icontains=q))
-    window = list(rows.order_by('-created_at', '-id')[:CONVERSATION_WINDOW])
-    return _group_conversations(window)
+    # A search is looking for something specific, and it may be older than the
+    # page the inbox normally loads: widen the window when a term is given.
+    limit = CONVERSATION_WINDOW * 6 if q else CONVERSATION_WINDOW
+    window = list(rows.order_by('-created_at', '-id')[:limit])
+    threads = _group_conversations(window)
+    tickets = {t.key: t for t in
+               SupportTicket.objects.filter(key__in=[t['key'] for t in threads])}
+    now = timezone.now()
+    live = []
+    for thread in threads:
+        ticket = tickets.get(thread['key'])
+        thread['assigned_to'] = ticket.assigned_to if ticket else ''
+        thread['tags'] = (ticket.tags if ticket else []) or []
+        thread['snoozed_until'] = ticket.snoozed_until if ticket else None
+        thread['rating'] = ticket.rating if ticket else None
+        if state == 'open' and thread['snoozed_until'] and thread['snoozed_until'] > now:
+            continue
+        live.append(thread)
+    return live
+
+
+def _thread_action(request):
+    """Own, label, snooze or return one conversation to the pile."""
+    from . import support as support_desk
+
+    key = (request.POST.get('thread') or '').strip()
+    action = (request.POST.get('thread_action') or '').strip()
+    thread = _thread_from_key(key)
+    if thread is None:
+        messages.error(request, 'That conversation no longer exists.')
+        return redirect(reverse('mail_center') + '?folder=inbox')
+    from .notifications import _conversation_messages
+    rows = _conversation_messages(thread)
+    if not rows:
+        messages.error(request, 'That conversation has no messages.')
+        return redirect(reverse('mail_center') + '?folder=inbox')
+    ticket = support_desk.ticket_for(rows[-1])
+
+    if action == 'assign':
+        ticket.assigned_to = (request.POST.get('assignee') or '').strip()[:150]
+        ticket.save(update_fields=['assigned_to'])
+        messages.success(request, 'Assigned to %s.' % (ticket.assigned_to or 'nobody'))
+    elif action == 'snooze':
+        try:
+            hours = int(request.POST.get('hours') or 0)
+        except (TypeError, ValueError):
+            hours = 0
+        ticket.snoozed_until = (timezone.now() + timezone.timedelta(hours=hours)
+                                if hours > 0 else None)
+        ticket.save(update_fields=['snoozed_until'])
+        messages.success(request, 'Snoozed for %d hour%s.' % (hours, '' if hours == 1 else 's')
+                         if hours > 0 else 'Snooze cleared.')
+    elif action == 'tag':
+        tags = _dedupe([t.strip()[:40] for t in
+                        (request.POST.get('tags') or '').split(',') if t.strip()])[:8]
+        ticket.tags = tags
+        ticket.save(update_fields=['tags'])
+        messages.success(request, 'Labels: %s.' % (', '.join(tags) or 'none'))
+    log_action(request, 'thread_%s' % (action or 'update'), key,
+               'assignee=%s tags=%s snooze=%s'
+               % (ticket.assigned_to, ','.join(ticket.tags or []), ticket.snoozed_until))
+    return redirect(reverse('mail_center') + '?folder=inbox&thread=' + quote(key))
 
 
 def _thread_detail(thread):
@@ -419,6 +613,8 @@ def mail_center(request):
     """The mailbox: one rail, one list and one reading pane for all three feeds."""
     if request.method == 'POST' and (request.POST.get('action') or '') == 'reply':
         return _reply_from_center(request)
+    if request.method == 'POST' and (request.POST.get('action') or '') == 'thread_action':
+        return _thread_action(request)
 
     folder = (request.GET.get('folder') or 'inbox').lower()
     if folder not in dict((key, label) for key, label, _icon in FOLDERS) and folder != 'compose':
@@ -465,6 +661,8 @@ def mail_center(request):
         thread_rows, reply_target = ([], None)
         if active is not None:
             thread_rows, reply_target = _thread_detail(active)
+            # Read only: opening a conversation must not create workflow rows.
+            active['ticket'] = SupportTicket.objects.filter(key=active['key']).first()
             active_key = active['key']
             if active not in threads:
                 threads.insert(0, active)
@@ -476,12 +674,14 @@ def mail_center(request):
             'messages': thread_rows,
             'reply_target': reply_target,
             'canned_replies': _canned(),
+            'canned_all': _canned_all(),
+            'staff_names': list(User.objects.filter(is_staff=True, is_active=True)
+                                .order_by('username')
+                                .values_list('username', flat=True)[:40]),
         })
 
     elif folder == 'sent':
-        campaigns = _email_campaigns()
-        if q:
-            campaigns = [c for c in campaigns if q.lower() in (c['subject'] or '').lower()]
+        campaigns = _email_campaigns(q=q)
         if status != 'all':
             campaigns = [c for c in campaigns if (c.get(status) or 0) > 0]
         active_batch = (request.GET.get('batch') or '').strip()
@@ -520,18 +720,21 @@ def mail_center(request):
         })
 
     elif folder == 'notifications':
-        notes = list(AppNotification.objects.select_related('app')
-                     .annotate(
-                         total=Count('recipients', distinct=True),
-                         delivered=Count('recipients', distinct=True,
-                                         filter=~Q(recipients__delivered_at=None)),
-                         read=Count('recipients', distinct=True,
-                                    filter=~Q(recipients__read_at=None)))
-                     .order_by('-created_at')[:200])
+        # Search in the query, then page the result: filtering a 200-row slice in
+        # Python hid every older message and made a search look like data loss.
+        notes_qs = AppNotification.objects.select_related('app')
         if q:
-            needle = q.lower()
-            notes = [n for n in notes
-                     if needle in (n.title or '').lower() or needle in (n.body or '').lower()]
+            notes_qs = notes_qs.filter(Q(title__icontains=q) | Q(body__icontains=q))
+        notes_qs = notes_qs.annotate(
+            total=Count('recipients', distinct=True),
+            delivered=Count('recipients', distinct=True,
+                            filter=~Q(recipients__delivered_at=None)),
+            read=Count('recipients', distinct=True,
+                       filter=~Q(recipients__read_at=None)),
+            clicks=Count('link_clicks', distinct=True)
+        ).order_by('-created_at')
+        notes_page = Paginator(notes_qs, 50).get_page(request.GET.get('page'))
+        notes = list(notes_page)
         active_id = (request.GET.get('item') or '').strip()
         note = next((n for n in notes if str(n.id) == active_id), None)
         if note is None and active_id.isdigit():
@@ -555,9 +758,11 @@ def mail_center(request):
             note.pending = max(0, (note.total or 0) - (note.delivered or 0))
         context.update({
             'notes': notes,
+            'notes_page': notes_page,
             'active_note': note,
             'item': str(note.id) if note else '',
             'note_recipients': recips,
+            'note_clicks': (note.link_clicks.count() if note is not None else 0),
         })
 
     elif folder == 'devices':
@@ -597,6 +802,15 @@ def _canned():
         return []
 
 
+def _canned_all():
+    """Every saved answer, for the management block (not just the eight chips)."""
+    try:
+        from .support import canned_replies
+        return list(canned_replies())[:60]
+    except Exception:
+        return []
+
+
 def _reply_from_center(request):
     """Answer one received message without leaving the mailbox.
 
@@ -608,12 +822,17 @@ def _reply_from_center(request):
     from . import support as support_desk
 
     row = get_object_or_404(UserMessage, id=request.POST.get('message_id') or 0)
-    reply = (request.POST.get('reply') or '').strip()
+    raw_reply = (request.POST.get('reply') or '').strip()
+    reply = raw_reply
     if not reply:
         messages.error(request, 'A reply cannot be empty.')
     elif len(reply) > MAX_USER_MESSAGE_LEN:
         messages.error(request, 'Keep the reply under %d characters.' % MAX_USER_MESSAGE_LEN)
     else:
+        # A saved answer's {name}/{email}/{app} placeholders are filled here,
+        # from the message being answered, so the reply names the real person
+        # and build instead of the template's guesses.
+        reply = support_desk.render_canned(reply, row)
         # The CSAT question is opt-in: it only rides on the reply when the
         # composer ticked "Ask for a rating", so a plain answer never ends with
         # a rating link the operator did not choose to send.
@@ -625,7 +844,8 @@ def _reply_from_center(request):
         row.is_read = True
         row.save(update_fields=['reply_body', 'replied_at', 'replied_by', 'is_read'])
         delivered = _deliver_reply(row)
-        support_desk.bump_canned_use(reply)
+        # Count the saved answer that was used, not the filled-in text.
+        support_desk.bump_canned_use(raw_reply)
         log_action(request, 'user_message_reply', 'message #%d' % row.id,
                    'to=%s delivered=%s' % (row.email or row.device_id, delivered))
         messages.success(request, 'Replied to %s. %s' % (
@@ -700,11 +920,13 @@ def mail_send(request):
     inapp_total = 0
     if send_inapp:
         # The app can only reach synced accounts, so this is the same audience
-        # filtered to addresses that exist in the users DB.
+        # filtered to addresses that exist in the users DB. An address that
+        # opted out of mail is left out of bulk in-app campaigns too.
         from .notifications import _notification_audience_emails
+        blocked = _blocked_emails()
         targets = list(dict.fromkeys(
             email for email in _notification_audience_emails(audience, emails)
-            if email))
+            if email and email.strip().lower() not in blocked))
         note = AppNotification.objects.create(
             title=subject[:200], body=body, link_url=link_url,
             audience=AppNotification.AUDIENCE_SELECTED if audience == 'selected'
@@ -713,10 +935,14 @@ def mail_send(request):
                         if audience == 'unsubscribed' else AppNotification.AUDIENCE_ALL)),
             app=app_obj, created_by=created_by, sent_at=timezone.now(),
         )
-        if audience == 'selected' or app_obj is not None:
-            AppNotificationRecipient.objects.bulk_create(
-                [AppNotificationRecipient(notification=note, email=email)
-                 for email in targets], ignore_conflicts=True)
+        # One row per recipient for every audience. A broadcast used to skip
+        # these rows, which left its delivered/read table empty and made its
+        # per-person numbers impossible to reconcile.
+        AppNotificationRecipient.objects.bulk_create(
+            [AppNotificationRecipient(notification=note, email=email,
+                                      link_token=(uuid.uuid4().hex[:32]
+                                                  if link_url else ''))
+             for email in targets], ignore_conflicts=True)
         note.recipients_total = len(targets)
         note.save(update_fields=['recipients_total'])
         inapp_total = len(targets)
@@ -822,10 +1048,81 @@ def mail_export(request, batch):
     return response
 
 
+@login_required
+@user_passes_test(lambda u: u.is_staff or u.is_superuser)
+def person_overview(request, email):
+    """Everything the site holds about one address, on one page.
+
+    Answering a thread used to mean opening the inbox, then Devices, then Sent,
+    then Notifications to work out who the person is. This gathers the same
+    facts behind a single link from the conversation and the recipient table.
+    """
+    address = (email or '').strip()
+    profile = SyncedUser.objects.filter(email__iexact=address).first()
+    subscriber = Subscriber.objects.filter(email__iexact=address).first()
+    suppression = EmailSuppression.objects.filter(email__iexact=address).first()
+    devices = list(AccountDevice.objects.filter(email__iexact=address)
+                   .order_by('-last_seen_at')[:20])
+    messages = list(UserMessage.objects.filter(email__iexact=address)
+                    .select_related('app').order_by('-created_at')[:40])
+    sends = list(EmailSendLog.objects.filter(recipient__iexact=address)
+                 .order_by('-created_at')[:40])
+    notes = list(AppNotificationRecipient.objects.filter(email__iexact=address)
+                 .select_related('notification').order_by('-id')[:40])
+    tickets = list(SupportTicket.objects.filter(email__iexact=address)
+                   .order_by('-created_at')[:10])
+
+    sent_total = EmailSendLog.objects.filter(recipient__iexact=address).count()
+    failed_total = EmailSendLog.objects.filter(
+        recipient__iexact=address,
+        status=EmailSendLog.STATUS_FAILED).count()
+    read_total = EmailSendLog.objects.filter(
+        recipient__iexact=address).exclude(read_at=None).count()
+    notes_total = AppNotificationRecipient.objects.filter(email__iexact=address).count()
+    opened_total = (AppNotificationRecipient.objects.filter(email__iexact=address)
+                    .exclude(read_at=None).count())
+    clicked_total = 0
+    try:
+        from .models import NotificationLinkClick
+        clicked_total = NotificationLinkClick.objects.filter(
+            email__iexact=address).count()
+    except Exception:
+        clicked_total = 0
+
+    return render(request, 'core/admin_person.html', {
+        'address': address,
+        'profile': profile,
+        'subscriber': subscriber,
+        'suppression': suppression,
+        'devices': devices,
+        'messages': messages,
+        'sends': sends,
+        'notes': notes,
+        'tickets': tickets,
+        'totals': {
+            'sent': sent_total, 'failed': failed_total, 'read': read_total,
+            'notes': notes_total, 'opened': opened_total, 'clicked': clicked_total,
+            'messages': UserMessage.objects.filter(email__iexact=address).count(),
+        },
+    })
+
+
+def _is_prefetch(request):
+    """Whether this pixel fetch is a mail server, not a reader.
+
+    Gmail, Yahoo and the corporate filters fetch every image the moment a
+    message is delivered, so treating those hits as opens was reporting reads
+    for mail nobody had looked at. The pixel is still served; only the
+    timestamp is withheld.
+    """
+    agent = (request.META.get('HTTP_USER_AGENT') or '').lower()
+    return any(hint in agent for hint in _PREFETCH_AGENTS)
+
+
 @csrf_exempt
 def mail_track(request, token):
     """The read pixel. Public by design: the recipient's mail client fetches it."""
-    if token:
+    if token and not _is_prefetch(request):
         row = EmailSendLog.objects.filter(track_token=token).first()
         if row is not None and row.read_at is None:
             row.read_at = timezone.now()

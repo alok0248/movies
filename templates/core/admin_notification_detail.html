@@ -123,7 +123,36 @@
         <div class="nd-metric"><b class="{% if undelivered_total %}is-warn{% endif %}">{{ undelivered_total }}</b><span>Not delivered</span></div>
         <div class="nd-metric"><b>{{ opens_total }}</b><span>Opens</span></div>
         <div class="nd-metric"><b>{{ read_rate }}%</b><span>Read rate</span></div>
+        <div class="nd-metric"><b>{{ clicks_total }}</b><span>Link taps</span></div>
     </div>
+
+    {% if delivered_total %}
+    <details class="nd-correct mt-3">
+        <summary><i class="fas fa-bullhorn"></i> Send a correction to the {{ delivered_total }} reader{{ delivered_total|pluralize }} who received this</summary>
+        <form method="post" action="{% url 'notification_correct' note.id %}" class="mt-2">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <label class="nd-sub">Corrected title</label>
+            <input type="text" name="title" value="{{ note.title }}" maxlength="200" style="width:100%">
+            <label class="nd-sub">Corrected text</label>
+            <textarea name="body" rows="4" style="width:100%" placeholder="The corrected wording"></textarea>
+            <label class="nd-sub"><input type="checkbox" name="stop_original" value="1" checked> Turn the original off</label>
+            <button class="adm-btn is-sm mt-2" type="submit">Send correction</button>
+        </form>
+    </details>
+    {% endif %}
+
+    {% if revisions %}
+    <details class="mt-3">
+        <summary class="nd-sub">{{ revisions|length }} earlier version{{ revisions|length|pluralize }}</summary>
+        {% for rev in revisions %}
+        <div class="nd-sub" style="margin-top:.5rem">
+            <b>{{ rev.title }}</b> · {{ rev.created_at|date:"d M Y H:i" }}{% if rev.edited_by %} by {{ rev.edited_by }}{% endif %}
+            <div>{{ rev.body|default:"(no body)" }}</div>
+        </div>
+        {% endfor %}
+    </details>
+    {% endif %}
 
     {% if sent_total %}
     <div class="nd-bar" title="{{ delivery_rate }}% delivered, {{ read_rate }}% read">

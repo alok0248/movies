@@ -143,17 +143,24 @@ urlpatterns = [
     path('admin-dashboard/notifications/<int:notification_id>/toggle/', notification_views.notification_toggle, name='notification_toggle'),
     # Fix the text of a message no device has fetched yet.
     path('admin-dashboard/notifications/<int:notification_id>/edit/', notification_views.notification_edit, name='notification_edit'),
+    path('admin-dashboard/notifications/<int:notification_id>/correct/',
+         notification_views.notification_correct, name='notification_correct'),
     path('admin-dashboard/notifications/user-search/', notification_views.synced_user_search, name='synced_user_search'),
     # Messages users write to the admin from the app inbox, and the answers.
     path('admin-dashboard/user-messages/', notification_views.user_messages_admin, name='user_messages_admin'),
     # Mail centre: one page for outbox, compose, received mail/chat and devices.
     path('admin-dashboard/mail/', mail_views.mail_center, name='mail_center'),
+    path('admin-dashboard/people/<str:email>/', mail_views.person_overview,
+         name='person_overview'),
     path('admin-dashboard/mail/send/', mail_views.mail_send, name='mail_send'),
     path('admin-dashboard/mail/batch/<str:batch>/', mail_views.mail_campaign_detail, name='mail_campaign_detail'),
     path('admin-dashboard/mail/batch/<str:batch>/retry/', mail_views.mail_retry, name='mail_retry'),
     path('admin-dashboard/mail/batch/<str:batch>/export/', mail_views.mail_export, name='mail_export'),
     # Read pixel for campaign mail. Public: the recipient's mail client fetches it.
     path('t/<str:token>.gif', mail_views.mail_track, name='mail_track'),
+    # A notification's link, per recipient: counts the tap then forwards.
+    path('l/<str:token>', notification_views.notification_link,
+         name='notification_link'),
     # Per-device online time: actual online/offline hours with graphs.
     path('admin-dashboard/devices/', views.devices_ips, name='devices_ips'),
     path('admin-dashboard/device-activity/', activity_views.device_activity, name='device_activity'),

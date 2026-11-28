@@ -121,20 +121,27 @@ class CannedReplyTest(SupportDeskBase):
         self.assertEqual(1, row.uses)
 
     def test_the_console_lists_the_canned_replies(self):
+        # Reading moved to the mailbox; the console URL is a redirect kept for
+        # old bookmarks, and the saved answers live in the mailbox pane.
         CannedReply.objects.create(title='Playback issue', body='Try re-installing the app.')
+        self.app_message('my thread')
         client = self.staff_client()
         response = client.get('/admin-dashboard/user-messages/')
-        self.assertEqual(200, response.status_code)
-        self.assertContains(response, 'Canned replies')
-        self.assertContains(response, 'Playback issue')
+        self.assertEqual(302, response.status_code)
+        page = client.get(response['Location'])
+        self.assertEqual(200, page.status_code)
+        self.assertContains(page, 'Saved answers')
+        self.assertContains(page, 'Playback issue')
 
 
 class CsatTest(SupportDeskBase):
-    def _answer(self, client, text='We extended your plan by 30 days.'):
+    def _answer(self, client, text='We extended your plan by 30 days.',
+                ask_rating='1'):
         self.app_message()
         message = UserMessage.objects.get()
         return client.post('/admin-dashboard/user-messages/', {
-            'message_id': message.id, 'reply': text}), message
+            'message_id': message.id, 'reply': text,
+            'ask_rating': ask_rating}), message
 
     def test_the_answer_asks_the_question_once_and_carries_a_link(self):
         client = self.staff_client()
@@ -194,9 +201,10 @@ class CsatTest(SupportDeskBase):
         self.client.get('/support/rate/%s/1/' % ticket.token,
                         HTTP_HOST='newmovies.linkpc.net', HTTP_X_FORWARDED_PROTO='https')
         response = client.get('/admin-dashboard/user-messages/')
-        self.assertEqual(200, response.status_code)
-        self.assertContains(response, 'helpful')
-        self.assertContains(response, 'Found it helpful')
+        self.assertEqual(302, response.status_code)
+        page = client.get(response['Location'])
+        self.assertEqual(200, page.status_code)
+        self.assertContains(page, 'CSAT helpful')
 
 
 class SlaCounterTest(SupportDeskBase):
@@ -233,6 +241,6 @@ class SlaCounterTest(SupportDeskBase):
         cache.delete('admin_badge_waiting_messages')
         cache.delete('admin_badge_overdue_messages')
         client = self.staff_client()
-        response = client.get('/admin-dashboard/user-messages/')
+        response = client.get('/admin-dashboard/mail/?folder=inbox')
         self.assertEqual(200, response.status_code)
         self.assertEqual(1, response.context['admin_badges']['waiting_messages'])

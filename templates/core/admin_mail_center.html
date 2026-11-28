@@ -101,6 +101,34 @@
         border: 0; background: transparent; color: var(--text-2); border-radius: 6px;
         cursor: pointer; font-size: .62rem; line-height: 1; }
     .ml-icon-btn:hover { background: var(--ml-hover); color: var(--text); }
+    .ml-workflow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .4rem;
+        align-items: center;
+        padding: .55rem .9rem;
+        border-top: 1px solid rgba(0,0,0,.06);
+        font-size: .82rem;
+    }
+    .ml-workflow-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .35rem;
+        align-items: center;
+        width: 100%;
+    }
+    .ml-workflow select,
+    .ml-workflow input[type="text"] {
+        border: 1px solid rgba(0,0,0,.16);
+        border-radius: 7px;
+        padding: .22rem .45rem;
+        font-size: .82rem;
+        background: #fff;
+        color: inherit;
+    }
+    .ml-canned-admin { width: 100%; }
+    .ml-canned-admin summary { list-style: none; }
+    .ml-canned-admin summary::-webkit-details-marker { display: none; }
     .ml-legend { display: inline-flex; align-items: center; gap: .35rem; font-size: .62rem;
         color: var(--text-2); margin-left: .3rem; }
     .ml-dot.is-failed { background: #ef4444; }

@@ -225,6 +225,11 @@ DATABASES['default']['OPTIONS'] = {
     'timeout': 20,
 }
 
+# The site's own origin, for mail sent outside a request (the cron queue drain):
+# a tracking pixel and an unsubscribe link need an absolute URL, and there is no
+# Host header to build one from. Override in settings_local.py if it changes.
+PUBLIC_SITE_URL = os.environ.get('PUBLIC_SITE_URL', 'https://newmovies.linkpc.net')
+
 # In-memory cache (single server)
 CACHES = {
     'default': {

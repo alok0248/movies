@@ -126,8 +126,12 @@ def ask_for_rating(row, request, reply_text):
         ticket = ticket_for(row)
     except Exception:
         return reply_text
+    # Asked at most once per conversation, unless the first question went
+    # unanswered for two weeks: a rating nobody gave is not a rating given.
     if ticket.csat_asked_at:
-        return reply_text
+        stale = (timezone.now() - ticket.csat_asked_at) >= timedelta(days=14)
+        if ticket.rating is not None or not stale:
+            return reply_text
     yes = request.build_absolute_uri(reverse('support_rate', args=[ticket.token, 1]))
     no = request.build_absolute_uri(reverse('support_rate', args=[ticket.token, 0]))
     ticket.csat_asked_at = timezone.now()
@@ -206,6 +210,34 @@ def stats(days=30):
     }
 
 
+# Placeholders a saved answer may use. They are filled from the message being
+# answered, so "Please update to the latest version" can name the build the
+# person is actually running instead of guessing.
+_CANNED_FIELDS = {
+    'name': lambda row: (getattr(row, 'display_user', '') or '').split('@')[0],
+    'email': lambda row: getattr(row, 'email', '') or '',
+    'app': lambda row: (getattr(getattr(row, 'app', None), 'name', '') or ''),
+}
+
+
+def render_canned(text, row):
+    """Fill a saved answer's placeholders for this message.
+
+    Unknown braces are left exactly as written: a canned reply must never lose
+    text because a placeholder was not one of ours.
+    """
+    text = text or ''
+    if not row or '{' not in text:
+        return text
+    for key, getter in _CANNED_FIELDS.items():
+        try:
+            value = getter(row) or ''
+        except Exception:
+            value = ''
+        text = text.replace('{%s}' % key, str(value))
+    return text
+
+
 def canned_replies(active_only=False):
     rows = CannedReply.objects.all()
     if active_only:
@@ -220,6 +252,21 @@ def add_canned_reply(title, body):
     if not title or not body:
         raise ValueError('A canned reply needs both a title and its text.')
     return CannedReply.objects.create(title=title[:120], body=body)
+
+
+def update_canned_reply(pk, title, body):
+    """Edit a saved answer in place. Raises ValueError if it is empty or gone."""
+    title = (title or '').strip()
+    body = (body or '').strip()
+    if not title or not body:
+        raise ValueError('A canned reply needs both a title and its text.')
+    row = CannedReply.objects.filter(pk=pk).first()
+    if row is None:
+        raise ValueError('That canned reply no longer exists.')
+    row.title = title[:120]
+    row.body = body
+    row.save(update_fields=['title', 'body', 'updated_at'])
+    return row
 
 
 def bump_canned_use(body):
@@ -246,6 +293,14 @@ def handle_canned_post(request):
         title = row.title
         row.delete()
         return 'Canned reply "%s" deleted.' % title, ''
+    if action == 'edit':
+        try:
+            row = update_canned_reply(request.POST.get('canned_id'),
+                                      request.POST.get('canned_title'),
+                                      request.POST.get('canned_body'))
+        except ValueError as exc:
+            return '', str(exc)
+        return 'Canned reply "%s" updated.' % row.title, ''
     if action == 'add':
         try:
             row = add_canned_reply(request.POST.get('canned_title'),

@@ -4203,6 +4203,11 @@ class AppNotification(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     sent_at = models.DateTimeField(null=True, blank=True)
     recipients_total = models.PositiveIntegerField(default=0)
+    # A correction points at the message it fixes, so the pair reads as one
+    # story instead of two unrelated sends.
+    corrects = models.ForeignKey('self', null=True, blank=True,
+                                 on_delete=models.SET_NULL,
+                                 related_name='corrections')
 
     class Meta:
         ordering = ['-created_at']
@@ -4236,6 +4241,10 @@ class AppNotificationRecipient(models.Model):
     delivered_at = models.DateTimeField(null=True, blank=True)
     read_at = models.DateTimeField(null=True, blank=True)
     read_count = models.PositiveIntegerField(default=0)
+    # The token behind this person's tracked link. One per recipient, so a
+    # click is attributed to the reader and never to an address in the URL.
+    link_token = models.CharField(max_length=64, blank=True, default='',
+                                  db_default='', db_index=True)
 
     class Meta:
         ordering = ['email']
@@ -4243,6 +4252,27 @@ class AppNotificationRecipient(models.Model):
         verbose_name = 'Notification recipient'
         verbose_name_plural = 'Notification recipients'
         indexes = [models.Index(fields=['notification', 'read_at'])]
+
+    def __str__(self):
+        return '%s -> %s' % (self.notification_id, self.email)
+
+
+class NotificationLinkClick(models.Model):
+    """One tap on a notification's link, attributed to a recipient.
+
+    Reads only prove a message was seen; the link is what the message was for.
+    Each recipient row carries its own single-use token, so a click is counted
+    for the person it belongs to without putting an address in the URL.
+    """
+    notification = models.ForeignKey('AppNotification', on_delete=models.CASCADE,
+                                     related_name='link_clicks')
+    email = models.EmailField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Notification link click'
+        verbose_name_plural = 'Notification link clicks'
 
     def __str__(self):
         return '%s -> %s' % (self.notification_id, self.email)
@@ -4333,6 +4363,62 @@ class CannedReply(models.Model):
         return self.title
 
 
+class EmailSuppression(models.Model):
+    """An address the mail centre must not send to again.
+
+    Two sources write here: the public unsubscribe flow (an opt-out is a
+    promise, not a suggestion) and a permanent SMTP failure such as "user
+    unknown". Without it a campaign re-attempts the same dead or unwilling
+    address on every send, which is how a sender's reputation is lost.
+    """
+    REASON_UNSUBSCRIBED = 'unsubscribed'
+    REASON_BOUNCED = 'bounced'
+    REASON_CHOICES = [
+        (REASON_UNSUBSCRIBED, 'Unsubscribed'),
+        (REASON_BOUNCED, 'Hard bounce'),
+    ]
+
+    email = models.EmailField(unique=True)
+    reason = models.CharField(max_length=20, choices=REASON_CHOICES,
+                              default=REASON_UNSUBSCRIBED)
+    detail = models.CharField(max_length=500, blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Email suppression'
+        verbose_name_plural = 'Email suppressions'
+
+    def __str__(self):
+        return '%s (%s)' % (self.email, self.reason)
+
+
+class NotificationRevision(models.Model):
+    """The text a notification had before an admin edited it.
+
+    An edit that makes a message worse used to be unrecoverable: the audit row
+    kept only the old title and the body length. Every saved edit writes the
+    previous title, body and link here first, so the old wording can be read
+    (and copied back) instead of guessed at.
+    """
+    notification = models.ForeignKey('AppNotification', on_delete=models.CASCADE,
+                                     related_name='revisions')
+    title = models.CharField(max_length=200)
+    body = models.TextField(blank=True, default='')
+    link_url = models.CharField(max_length=500, blank=True, default='')
+    edited_by = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Notification revision'
+        verbose_name_plural = 'Notification revisions'
+
+    def __str__(self):
+        return '%s @ %s' % (self.notification_id, self.created_at)
+
+
 class SupportTicket(models.Model):
     """One support conversation, and what the message rows alone cannot say.
 
@@ -4356,6 +4442,12 @@ class SupportTicket(models.Model):
     csat_asked_at = models.DateTimeField(null=True, blank=True)
     rating = models.PositiveSmallIntegerField(null=True, blank=True)
     rated_at = models.DateTimeField(null=True, blank=True)
+    # Desk workflow. The thread itself lives in UserMessage; these are the
+    # things a message row cannot hold: who owns the answer, when it comes
+    # back off the pile, and the labels it carries.
+    assigned_to = models.CharField(max_length=150, blank=True, default='')
+    snoozed_until = models.DateTimeField(null=True, blank=True)
+    tags = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

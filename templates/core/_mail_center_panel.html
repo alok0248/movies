@@ -288,6 +288,95 @@
                 <div class="ml-empty">No messages in this thread.</div>
                 {% endfor %}
             </div>
+            {% if active %}
+            <div class="ml-workflow">
+                <div class="ml-workflow-row">
+                    {% if active.email %}
+                    <a class="ml-chip-btn" href="{% url 'person_overview' active.email %}"
+                       style="text-decoration:none" title="Everything held about this address">
+                        <i class="fas fa-user"></i> Person
+                    </a>
+                    {% endif %}
+                    {% if active.ticket and active.ticket.rating is not None %}
+                    <span class="ml-pill {% if active.ticket.helpful %}is-read{% else %}is-pending{% endif %}"
+                          title="One-question rating for this conversation">
+                        CSAT {{ active.ticket.rating|yesno:"helpful,not helpful" }}
+                    </span>
+                    {% endif %}
+                    {% if active.assigned_to %}
+                    <span class="ml-pill is-sent">Owner {{ active.assigned_to }}</span>
+                    {% endif %}
+                    {% if active.snoozed_until %}
+                    <span class="ml-pill is-pending">Snoozed to {{ active.snoozed_until|date:"d M H:i" }}</span>
+                    {% endif %}
+                    {% for tag in active.tags %}
+                    <span class="ml-pill">#{{ tag }}</span>
+                    {% endfor %}
+                </div>
+                <form method="post" action="{% url 'mail_center' %}" class="ml-workflow-row">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="thread_action">
+                    <input type="hidden" name="thread" value="{{ thread_key }}">
+                    <input type="hidden" name="thread_action" value="assign">
+                    <select name="assignee" onchange="this.form.submit()" aria-label="Assign owner">
+                        <option value="">Unassigned</option>
+                        {% for name in staff_names %}
+                        <option value="{{ name }}"{% if active.assigned_to == name %} selected{% endif %}>{{ name }}</option>
+                        {% endfor %}
+                    </select>
+                </form>
+                <form method="post" action="{% url 'mail_center' %}" class="ml-workflow-row">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="thread_action">
+                    <input type="hidden" name="thread" value="{{ thread_key }}">
+                    <input type="hidden" name="thread_action" value="snooze">
+                    <select name="hours" onchange="this.form.submit()" aria-label="Snooze">
+                        <option value="0">No snooze</option>
+                        <option value="4">4 hours</option>
+                        <option value="24">1 day</option>
+                        <option value="72">3 days</option>
+                    </select>
+                </form>
+                <form method="post" action="{% url 'mail_center' %}" class="ml-workflow-row">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="thread_action">
+                    <input type="hidden" name="thread" value="{{ thread_key }}">
+                    <input type="hidden" name="thread_action" value="tag">
+                    <input type="text" name="tags" value="{{ active.tags|join:', ' }}"
+                           placeholder="labels, comma separated" aria-label="Labels">
+                    <button class="ml-chip-btn" type="submit">Save labels</button>
+                </form>
+                <details class="ml-canned-admin">
+                    <summary class="ml-chip-btn" style="display:inline-block;cursor:pointer">
+                        Saved answers ({{ canned_all|length }})
+                    </summary>
+                    <p class="ml-note" style="margin:.5rem 0">
+                        Placeholders: <code>{name}</code>, <code>{email}</code>, <code>{app}</code>.
+                        They are filled in when the reply is sent.
+                    </p>
+                    {% for canned in canned_all %}
+                    <form method="post" action="{% url 'user_messages_admin' %}" class="ml-workflow-row" style="margin:.4rem 0">
+                        {% csrf_token %}
+                        <input type="hidden" name="canned_action" value="edit">
+                        <input type="hidden" name="canned_id" value="{{ canned.id }}">
+                        <input type="text" name="canned_title" value="{{ canned.title }}" aria-label="Title" style="max-width:12rem">
+                        <input type="text" name="canned_body" value="{{ canned.body }}" aria-label="Text" style="flex:1;min-width:14rem">
+                        <button class="ml-chip-btn" type="submit">Save</button>
+                        <span class="ml-note">{{ canned.uses }} use{{ canned.uses|pluralize }}</span>
+                    </form>
+                    {% empty %}
+                    <p class="ml-note">No saved answers yet.</p>
+                    {% endfor %}
+                    <form method="post" action="{% url 'user_messages_admin' %}" class="ml-workflow-row" style="margin:.4rem 0">
+                        {% csrf_token %}
+                        <input type="hidden" name="canned_action" value="add">
+                        <input type="text" name="canned_title" placeholder="New title" aria-label="New title" style="max-width:12rem">
+                        <input type="text" name="canned_body" placeholder="New saved answer" aria-label="New saved answer" style="flex:1;min-width:14rem">
+                        <button class="ml-chip-btn" type="submit">Add</button>
+                    </form>
+                </details>
+            </div>
+            {% endif %}
             {% if reply_target %}
             <div class="ml-reply">
                 <form method="post" action="{% url 'mail_center' %}">
@@ -512,6 +601,9 @@
                     <span class="ml-pill is-delivered">Delivered {{ active_note.delivered }}</span>
                     <span class="ml-pill is-read">Read {{ active_note.read }}</span>
                     <span class="ml-pill is-pending">Not fetched {{ active_note.pending }}</span>
+                    <span class="ml-pill" title="Taps on this message's link">
+                        <i class="fas fa-arrow-up-right-from-square"></i> Link taps {{ note_clicks }}
+                    </span>
                 </div>
                 <div class="ml-text">{{ active_note.body|default:"(no body)" }}</div>
                 {% if active_note.link_url %}

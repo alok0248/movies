@@ -195,6 +195,7 @@ SCHEDULED_JOBS = [
     ('verify_backup', 'Backup verification', 8 * 24),
     ('check_catalogue_links', 'Catalogue link check', 8 * 24),
     ('rollup_request_log', 'Request log rollup', 3),
+    ('drain_mail_queue', 'Mail queue drain', 3),
     ('prune_app_data', 'Retention prune', 32 * 24),
     ('restore_drill', 'Restore drill', 32 * 24),
 ]

@@ -21,7 +21,7 @@ from urllib.parse import quote
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db.models import Q, Sum
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -31,7 +31,8 @@ from django.utils.dateparse import parse_datetime
 from . import support as support_desk
 from .audit import log_action
 from .models import (AndroidApp, AppNotification, AppNotificationRecipient,
-                     SyncedUser, UserMessage)
+                     NotificationLinkClick, NotificationRevision, SyncedUser,
+                     UserMessage)
 from .user_auth import authenticate_user
 from .views import _enforce_user_block, _validate_android_auth, is_staff_or_superuser
 
@@ -197,6 +198,9 @@ def notification_detail(request, notification_id):
         'undelivered_total': sent_total - delivered_total,
         'delivery_rate': round(100.0 * delivered_total / sent_total, 1) if sent_total else 0,
         'read_rate': round(100.0 * read_total / sent_total, 1) if sent_total else 0,
+        'clicks_total': note.link_clicks.count(),
+        'clickers_total': note.link_clicks.values('email').distinct().count(),
+        'revisions': note.revisions.all()[:10],
     })
 
 
@@ -282,6 +286,12 @@ def notification_edit(request, notification_id):
             note.body = body
             note.link_url = link_url
             note.save(update_fields=['title', 'body', 'link_url'])
+            # Keep the wording that was just replaced: an edit that makes a
+            # message worse can then be read and copied back, not guessed at.
+            NotificationRevision.objects.create(
+                notification=note, title=previous[0], body=previous[1] or '',
+                link_url=previous[2] or '',
+                edited_by=getattr(request.user, 'username', '') or '')
             log_action(request, 'notification_edit', '%s #%d' % (title[:60], note.id),
                        'was=%s | body_len %d->%d'
                        % (previous[0][:80], len(previous[1] or ''), len(body)))
@@ -301,6 +311,93 @@ def notification_edit(request, notification_id):
         'fetched': fetched,
         'total': total,
     })
+
+
+@login_required
+@user_passes_test(is_staff_or_superuser)
+def notification_correct(request, notification_id):
+    """Send a corrected copy to exactly the people who got the original.
+
+    Editing is refused once a device has fetched a message, and turning it off
+    leaves those readers with a wrong text and no explanation. A correction is
+    the third option: a new message, addressed only to the recipients of the
+    original, linked back to it so the pair reads as one story.
+    """
+    note = get_object_or_404(AppNotification, id=notification_id)
+    back = (request.POST.get('next') or '').strip()
+    if not (back.startswith('/') and not back.startswith('//')):
+        back = reverse('notification_detail', args=[note.id])
+    if request.method != 'POST':
+        return redirect(back)
+
+    title = (request.POST.get('title') or '').strip()[:200] or note.title
+    body = (request.POST.get('body') or '').strip()
+    link_url = (request.POST.get('link_url') or '').strip()[:500] or note.link_url
+    if not body:
+        messages.error(request, 'A correction needs the corrected text.')
+        return redirect(back)
+
+    targets = list(note.recipients.exclude(delivered_at=None)
+                   .values_list('email', flat=True))
+    if not targets:
+        messages.error(
+            request,
+            'No device has fetched "%s" yet, so it can still be edited instead '
+            'of corrected.' % note.title[:60])
+        return redirect(reverse('notification_edit', args=[note.id]))
+
+    import uuid as _uuid
+    correction = AppNotification.objects.create(
+        title=title, body=body, link_url=link_url,
+        audience=AppNotification.AUDIENCE_SELECTED, app=note.app,
+        created_by=getattr(request.user, 'username', '') or '',
+        sent_at=timezone.now(), corrects=note)
+    AppNotificationRecipient.objects.bulk_create(
+        [AppNotificationRecipient(notification=correction, email=email,
+                                  link_token=(_uuid.uuid4().hex[:32]
+                                              if link_url else ''))
+         for email in targets], ignore_conflicts=True)
+    correction.recipients_total = len(targets)
+    correction.save(update_fields=['recipients_total'])
+
+    if request.POST.get('stop_original') == '1':
+        note.is_active = False
+        note.save(update_fields=['is_active'])
+
+    log_action(request, 'notification_correct', '%s #%d' % (title[:60], correction.id),
+               'corrects=#%d recipients=%d' % (note.id, len(targets)))
+    messages.success(
+        request,
+        'Correction sent to the %d reader%s who received "%s".'
+        % (len(targets), '' if len(targets) == 1 else 's', note.title[:60]))
+    return redirect(reverse('notification_detail', args=[correction.id]))
+
+
+@csrf_exempt
+def notification_link(request, token):
+    """Count one tap on a message's link, then forward the reader to it.
+
+    The token is per recipient and unguessable, so the click is attributed to a
+    person without an address appearing anywhere in the URL.
+    """
+    recipient = (AppNotificationRecipient.objects
+                 .select_related('notification')
+                 .filter(link_token=(token or '').strip())
+                 .first())
+    if recipient is None:
+        raise Http404('Unknown link')
+    target = (recipient.notification.link_url or '').strip()
+    if not target.lower().startswith(('http://', 'https://')):
+        raise Http404('Unknown link')
+
+    NotificationLinkClick.objects.create(notification=recipient.notification,
+                                         email=recipient.email)
+    if recipient.delivered_at is None:
+        recipient.delivered_at = timezone.now()
+        recipient.save(update_fields=['delivered_at'])
+    response = redirect(target)
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 @login_required
@@ -484,7 +581,8 @@ def user_messages_admin(request):
 
     if request.method == 'POST':
         row = get_object_or_404(UserMessage, id=request.POST.get('message_id') or 0)
-        reply = (request.POST.get('reply') or '').strip()
+        raw_reply = (request.POST.get('reply') or '').strip()
+        reply = support_desk.render_canned(raw_reply, row)
         if not reply:
             messages.error(request, 'A reply cannot be empty.')
         elif len(reply) > MAX_USER_MESSAGE_LEN:
@@ -503,7 +601,7 @@ def user_messages_admin(request):
             row.save(update_fields=['reply_body', 'replied_at', 'replied_by',
                                     'is_read'])
             delivered = _deliver_reply(row)
-            support_desk.bump_canned_use(request.POST.get('reply'))
+            support_desk.bump_canned_use(raw_reply)
             log_action(request, 'user_message_reply', 'message #%d' % row.id,
                        'to=%s delivered=%s' % (row.email or row.device_id, delivered))
             messages.success(request, 'Replied to %s. %s' % (
@@ -642,12 +740,25 @@ def _message_filters(request):
     return '?' + '&'.join(state) if state else ''
 
 
-def _payload(note, recipient):
+def _payload(note, recipient, request=None):
+    """One message as the app reads it.
+
+    The link is handed over as this recipient's own tracked URL, so a tap can be
+    counted for the person it belongs to without putting an address in the URL.
+    """
+    link = note.link_url
+    if link and recipient is not None and request is not None:
+        if not recipient.link_token:
+            import uuid as _uuid
+            recipient.link_token = _uuid.uuid4().hex[:32]
+            recipient.save(update_fields=['link_token'])
+        link = request.build_absolute_uri(
+            reverse('notification_link', args=[recipient.link_token]))
     return {
         'id': note.id,
         'title': note.title,
         'body': note.body,
-        'link': note.link_url,
+        'link': link,
         'sentAt': note.sent_at.isoformat() if note.sent_at else '',
         'read': bool(recipient and recipient.read_at),
         'readAt': recipient.read_at.isoformat() if recipient and recipient.read_at else '',
@@ -711,7 +822,7 @@ def api_notifications(request):
             recipient.save(update_fields=fields)
         if not recipient.read_at:
             unread += 1
-        items.append(_payload(note, recipient))
+        items.append(_payload(note, recipient, request))
 
     return JsonResponse({'status': 'ok', 'unread': unread, 'notifications': items})
 
