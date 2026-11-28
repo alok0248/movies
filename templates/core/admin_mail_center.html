@@ -82,6 +82,27 @@
     .ml-dot.is-pending { background: #94a3b8; }
     .ml-dot.is-sent { background: #38bdf8; }
     .ml-dot.is-read { background: #22c55e; }
+    /* Notification rows carry the message state as ticks (sent / delivered /
+       seen) and keep the stop + edit actions on the row itself, so neither is
+       hidden behind opening the message. */
+    .ml-row.ml-row-notif { grid-template-columns: minmax(0, 1fr) auto; }
+    .ml-row-open { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: .55rem;
+        align-items: center; min-width: 0; text-decoration: none; color: var(--text); }
+    .ml-row-side { display: flex; align-items: center; gap: .45rem; justify-content: flex-end; }
+    .ml-ticks { display: inline-flex; align-items: center; gap: .1rem; font-size: .62rem; }
+    .ml-tick { color: color-mix(in srgb, var(--text-2) 45%, transparent); font-size: .64rem; }
+    .ml-tick.is-sent { color: #38bdf8; }
+    .ml-tick.is-delivered { color: #16a34a; }
+    .ml-tick.is-seen { color: #2563eb; }
+    html[data-theme="dark"] .ml-tick.is-seen { color: #60a5fa; }
+    .ml-row-date { font-size: .64rem; color: var(--text-2); white-space: nowrap; }
+    .ml-row-actions { display: inline-flex; align-items: center; gap: .05rem; }
+    .ml-icon-btn { display: inline-grid; place-items: center; width: 21px; height: 21px; padding: 0;
+        border: 0; background: transparent; color: var(--text-2); border-radius: 6px;
+        cursor: pointer; font-size: .62rem; line-height: 1; }
+    .ml-icon-btn:hover { background: var(--ml-hover); color: var(--text); }
+    .ml-legend { display: inline-flex; align-items: center; gap: .35rem; font-size: .62rem;
+        color: var(--text-2); margin-left: .3rem; }
     .ml-dot.is-failed { background: #ef4444; }
     .ml-dot.is-wait { background: #f59e0b; }
     .ml-empty { padding: 2.2rem 1rem; text-align: center; color: var(--text-2); font-size: .8rem; }

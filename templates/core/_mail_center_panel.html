@@ -423,6 +423,11 @@
             <div class="ml-list-head">
                 <h2 class="ml-list-title">Notifications</h2>
                 <span class="ml-list-count">{{ notes|length }} in-app messages</span>
+                <span class="ml-legend">
+                    <i class="fas fa-check ml-tick is-sent"></i>sent
+                    <i class="fas fa-check-double ml-tick is-delivered"></i>delivered
+                    <i class="fas fa-check-double ml-tick is-seen"></i>seen
+                </span>
                 <div class="ml-filter">
                     <form method="get" action="{% url 'mail_center' %}">
                         <input type="hidden" name="folder" value="notifications">
@@ -432,21 +437,40 @@
             </div>
             <div class="ml-rows">
                 {% for n in notes %}
-                <a class="ml-row{% if not n.is_active %} is-unread{% endif %}{% if active_note and n.id == active_note.id %} is-active{% endif %}"
-                   href="{% url 'mail_center' %}?folder=notifications&amp;item={{ n.id }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
-                    <span class="ml-av is-bell"><i class="fas fa-bell"></i></span>
-                    <span class="ml-row-main">
-                        <span class="ml-row-who">
-                            <b>{{ n.title|truncatechars:52 }}</b>
-                            {% if not n.is_active %}<span class="ml-note">off</span>{% endif %}
+                <div class="ml-row ml-row-notif{% if not n.is_active %} is-unread{% endif %}{% if active_note and n.id == active_note.id %} is-active{% endif %}">
+                    <a class="ml-row-open" href="{% url 'mail_center' %}?folder=notifications&amp;item={{ n.id }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
+                        <span class="ml-av is-bell"><i class="fas fa-bell"></i></span>
+                        <span class="ml-row-main">
+                            <span class="ml-row-who">
+                                <b>{{ n.title|truncatechars:52 }}</b>
+                                {% if not n.is_active %}<span class="ml-note">off</span>{% endif %}
+                            </span>
+                            <span class="ml-row-sub">{{ n.body|default:"(no body)"|truncatechars:92 }}</span>
                         </span>
-                        <span class="ml-row-sub">{{ n.body|default:"(no body)"|truncatechars:92 }}</span>
+                    </a>
+                    <span class="ml-row-side">
+                        <span class="ml-ticks" title="Sent · delivered to {{ n.delivered }}/{{ n.total }} · seen by {{ n.read }}">
+                            <i class="fas fa-check ml-tick is-sent" title="Sent"></i>
+                            <i class="fas fa-check-double ml-tick{% if n.delivered %} is-delivered{% endif %}"
+                               title="Delivered to {{ n.delivered }} of {{ n.total }}"></i>
+                            <i class="fas fa-check-double ml-tick{% if n.read %} is-seen{% endif %}"
+                               title="Seen by {{ n.read }} of {{ n.total }}"></i>
+                        </span>
+                        <span class="ml-row-date">{{ n.sent_at|default:n.created_at|date:"d M" }}</span>
+                        <span class="ml-row-actions">
+                            <a class="ml-icon-btn" href="{% url 'notification_edit' n.id %}?next={{ request.get_full_path|urlencode }}"
+                               title="Edit text"><i class="fas fa-pen"></i></a>
+                            <form method="post" action="{% url 'notification_toggle' n.id %}" style="margin:0">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                <button class="ml-icon-btn" type="submit"
+                                        title="{% if n.is_active %}Turn off (stop sending){% else %}Turn on{% endif %}">
+                                    <i class="fas {% if n.is_active %}fa-eye-slash{% else %}fa-eye{% endif %}"></i>
+                                </button>
+                            </form>
+                        </span>
                     </span>
-                    <span class="ml-row-right">
-                        {{ n.sent_at|default:n.created_at|date:"d M" }}
-                        <span class="dots"><span class="ml-note">{{ n.delivered }}/{{ n.total }}</span></span>
-                    </span>
-                </a>
+                </div>
                 {% empty %}
                 <div class="ml-empty"><i class="fas fa-bell-slash"></i><br>No notifications for that filter.</div>
                 {% endfor %}
@@ -491,17 +515,24 @@
                 {% endif %}
                 <h4 class="ml-note" style="margin:1rem 0 .35rem;text-transform:uppercase;letter-spacing:.06em">Per user</h4>
                 <table class="ml-mini">
-                    <thead><tr><th>Email</th><th>Delivered</th><th>Read</th><th>Opens</th></tr></thead>
+                    <thead><tr><th>Email</th><th>Sent</th><th>Delivered</th><th>Seen</th><th>Opens</th></tr></thead>
                     <tbody>
                         {% for r in note_recipients %}
                         <tr>
                             <td>{{ r.email }}</td>
-                            <td class="ml-note">{{ r.delivered_at|date:"d M H:i"|default:"-" }}</td>
-                            <td class="ml-note">{{ r.read_at|date:"d M H:i"|default:"-" }}</td>
+                            <td><i class="fas fa-check ml-tick is-sent" title="Sent"></i></td>
+                            <td class="ml-note">
+                                {% if r.delivered_at %}<i class="fas fa-check-double ml-tick is-delivered" title="Delivered"></i>
+                                {{ r.delivered_at|date:"d M H:i" }}{% else %}<i class="fas fa-minus ml-tick" title="Not fetched yet"></i>{% endif %}
+                            </td>
+                            <td class="ml-note">
+                                {% if r.read_at %}<i class="fas fa-check-double ml-tick is-seen" title="Seen"></i>
+                                {{ r.read_at|date:"d M H:i" }}{% else %}<i class="fas fa-minus ml-tick" title="Not opened yet"></i>{% endif %}
+                            </td>
                             <td>{{ r.read_count }}</td>
                         </tr>
                         {% empty %}
-                        <tr><td colspan="4" class="ml-note">No recipient rows yet — the app creates them on fetch.</td></tr>
+                        <tr><td colspan="5" class="ml-note">No recipient rows yet — the app creates them on fetch.</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>
