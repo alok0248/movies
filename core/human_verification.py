@@ -48,6 +48,12 @@ EXEMPT_PREFIXES = (
     '/admin/',
     '/api/',
     '/apps/download/',
+    # Two endpoints a reader reaches from a message, never from the site: the
+    # open pixel and a notification's tracked link. A mail client and a phone's
+    # in-app browser cannot solve a challenge, and forcing them to would turn
+    # every open and every link tap into a verification screen.
+    '/t/',
+    '/l/',
     '/favicon.ico',
     '/robots.txt',
     '/sitemap.xml',

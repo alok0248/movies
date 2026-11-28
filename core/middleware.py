@@ -356,6 +356,9 @@ class EmailVerificationMiddleware:
         '/login/', '/logout/', '/reset-password/',
         '/favicon.ico', '/robots.txt', '/sitemap.xml', '/manifest.json',
         '/sw.js', '/service-worker.js',
+        # Reached from a message, not the site: the open pixel and a tracked
+        # link must work for a reader who is not signed in.
+        '/t/', '/l/',
         # The install page asks for no account at all.
         '/get-app/',
         # The other gates' own screens: an unconfirmed account still has to be
@@ -441,6 +444,9 @@ class LoginRequiredMiddleware:
         '/api/', '/admin/', '/static/', '/media/',
         '/sw.js', '/robots.txt', '/sitemap.xml', '/favicon.ico',
         '/manifest.json', '/service-worker.js',
+        # The open pixel and tracked links are public by design, and a locked
+        # site must not break the mail the site itself sends.
+        '/t/', '/l/',
         # The Android app's install page has its own pair of switches
         # (Settings → download page access, read through core/download_access),
         # so the site-wide gate must not second-guess it here.

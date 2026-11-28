@@ -150,6 +150,19 @@ class TrackingTest(MailFollowUpBase):
             reverse('notification_link', args=['nope'])).status_code)
 
 
+class PublicEndpointTest(TestCase):
+    def test_the_pixel_and_the_tracked_link_skip_the_human_gate(self):
+        # A mail client and a phone's in-app browser cannot solve a challenge;
+        # without this every open and every tap became a verification screen.
+        from core import human_verification
+
+        for path in ('/t/abc.gif', '/l/abc', '/api/x'):
+            request = type('R', (), {'path_info': path})()
+            self.assertTrue(human_verification.skip_path(request), path)
+        request = type('R', (), {'path_info': '/movies/'})()
+        self.assertFalse(human_verification.skip_path(request))
+
+
 class CorrectionTest(MailFollowUpBase):
     def test_a_correction_reaches_only_the_readers_who_got_the_original(self):
         note = self.note(title='Wrong price')
