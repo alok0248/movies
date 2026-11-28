@@ -141,6 +141,8 @@ urlpatterns = [
     path('admin-dashboard/notifications/', notification_views.notifications_admin, name='notifications_admin'),
     path('admin-dashboard/notifications/<int:notification_id>/', notification_views.notification_detail, name='notification_detail'),
     path('admin-dashboard/notifications/<int:notification_id>/toggle/', notification_views.notification_toggle, name='notification_toggle'),
+    # Fix the text of a message no device has fetched yet.
+    path('admin-dashboard/notifications/<int:notification_id>/edit/', notification_views.notification_edit, name='notification_edit'),
     path('admin-dashboard/notifications/user-search/', notification_views.synced_user_search, name='synced_user_search'),
     # Messages users write to the admin from the app inbox, and the answers.
     path('admin-dashboard/user-messages/', notification_views.user_messages_admin, name='user_messages_admin'),

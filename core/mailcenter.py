@@ -543,6 +543,13 @@ def mail_center(request):
         recips = []
         if note is not None:
             recips = list(note.recipients.all().order_by('email')[:PANE_ROWS])
+            # A note opened from a link is not in the annotated list above, so
+            # it has none of these counts; the pane reads them all, not just
+            # pending. The edit action is also gated on "nothing fetched yet".
+            if not hasattr(note, 'delivered'):
+                note.total = note.recipients.count()
+                note.delivered = note.recipients.exclude(delivered_at=None).count()
+                note.read = note.recipients.exclude(read_at=None).count()
             # Templates cannot subtract, and 0 - 0 would print as "-"; keep the
             # count where it is computed.
             note.pending = max(0, (note.total or 0) - (note.delivered or 0))

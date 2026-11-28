@@ -242,6 +242,62 @@ def notification_toggle(request, notification_id):
 
 @login_required
 @user_passes_test(is_staff_or_superuser)
+def notification_edit(request, notification_id):
+    """Correct a message that no device has fetched yet.
+
+    The app keeps whatever its last pull from ``api_notifications`` returned, so
+    a message with no fetched recipient can still be fixed in place: the id, the
+    recipient rows and their read state stay put, and the first device to sync
+    gets the corrected text. Once a recipient has fetched it, that phone holds a
+    copy we cannot change, so editing is refused and the message can only be
+    turned off.
+    """
+    note = get_object_or_404(AppNotification, id=notification_id)
+    fetched = note.recipients.exclude(delivered_at=None).count()
+
+    back = (request.POST.get('next') or request.GET.get('next') or '').strip()
+    if not (back.startswith('/') and not back.startswith('//')):
+        back = reverse('notification_detail', args=[note.id])
+
+    if fetched:
+        messages.error(
+            request,
+            '"%s" was already fetched by %d device%s, so it can no longer be '
+            'edited. Turn it off instead.'
+            % (note.title[:60], fetched, '' if fetched == 1 else 's'))
+        return redirect(back)
+
+    if request.method == 'POST':
+        title = (request.POST.get('title') or '').strip()[:200]
+        body = (request.POST.get('body') or '').strip()
+        link_url = (request.POST.get('link_url') or '').strip()[:500]
+        if not title:
+            messages.error(request, 'A title is required.')
+        elif (title, body, link_url) == (note.title, note.body, note.link_url):
+            messages.info(request, 'Nothing changed.')
+        else:
+            previous = (note.title, note.body, note.link_url)
+            note.title = title
+            note.body = body
+            note.link_url = link_url
+            note.save(update_fields=['title', 'body', 'link_url'])
+            log_action(request, 'notification_edit', '%s #%d' % (title[:60], note.id),
+                       'was=%s | body_len %d->%d'
+                       % (previous[0][:80], len(previous[1] or ''), len(body)))
+            messages.success(
+                request,
+                '"%s" was updated. Devices that have not fetched it yet will '
+                'see the new text.' % title[:60])
+        return redirect(back)
+
+    return render(request, 'core/admin_notification_edit.html', {
+        'note': note,
+        'next': back,
+    })
+
+
+@login_required
+@user_passes_test(is_staff_or_superuser)
 def synced_user_search(request):
     """Typeahead behind the composer's user picker.
 
