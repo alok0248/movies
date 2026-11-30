@@ -181,6 +181,9 @@ function sessionHeaders() {
 
 // ── API call (direct to movie server) ──
 async function apiCall(path, fields) {
+  // Callers pass 'api/...'; the base has no trailing slash, so a missing
+  // leading slash used to build 'api.speedracelight.comapi/...' (404/403).
+  path = '/' + String(path || '').replace(/^\/+/, '');
   // Try direct fetch (speedracelight has CORS: *)
   try {
     const body = new URLSearchParams(fields).toString();

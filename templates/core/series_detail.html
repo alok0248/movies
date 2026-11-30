@@ -2738,7 +2738,7 @@ document.getElementById('wikipedia-btn').addEventListener('click', async functio
         var now = Date.now();
         if (now - _lastSave < 5000) return; // save every 5s to localStorage
         _lastSave = now;
-        var completed = v.duration && (v.currentTime / v.duration) > 0.95;
+        var completed = !!(v.duration > 0 && (v.currentTime / v.duration) > 0.95);
         _saveProgress(_progressKey(), {
             pos: Math.floor(v.currentTime),
             dur: Math.floor(v.duration || 0),
@@ -2752,7 +2752,7 @@ document.getElementById('wikipedia-btn').addEventListener('click', async functio
     function syncToServer() {
         var v = getVideoEl();
         if (!v || !v.currentTime || v.currentTime < 5) return;
-        var completed = v.duration && (v.currentTime / v.duration) > 0.95;
+        var completed = !!(v.duration > 0 && (v.currentTime / v.duration) > 0.95);
         var payload = {
             tmdb_id: SERIES_TMDB_ID,
             media_type: 'tv',

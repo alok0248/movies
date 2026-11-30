@@ -34,6 +34,7 @@ import logging
 import datetime
 import csv
 import re
+import time
 import requests
 import calendar
 import base64
@@ -13321,6 +13322,42 @@ def _enforce_user_block(email, app_match=None, require_play=False, require_data=
     return None
 
 
+def _heartbeat_upsert(email, fields, attempts=3):
+    """Write one heartbeat row, tolerating SQLite write contention.
+
+    ``update_or_create`` reads first and then upgrades to a write, which is the
+    pattern that raised "database is locked" when two gunicorn threads wrote at
+    once (30 × 500 in a week). A single UPDATE — or a plain INSERT when the row
+    is new — takes the write lock once, and a short jittered retry covers the
+    remaining collisions. ``last_seen_at`` is ``auto_now``, which only fires on
+    ``save()``, so it is set explicitly here.
+    """
+    from django.db import IntegrityError, OperationalError
+    from .models import UserHeartbeat
+
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            updated = UserHeartbeat.objects.filter(email=email).update(
+                last_seen_at=timezone.now(), **fields)
+            if updated:
+                return UserHeartbeat.objects.filter(email=email).first()
+            try:
+                return UserHeartbeat.objects.create(email=email, **fields)
+            except IntegrityError:
+                # Another worker inserted the row between the UPDATE and INSERT.
+                UserHeartbeat.objects.filter(email=email).update(
+                    last_seen_at=timezone.now())
+                return UserHeartbeat.objects.filter(email=email).first()
+        except OperationalError as exc:
+            last_error = exc
+            text = str(exc).lower()
+            if 'locked' not in text and 'busy' not in text:
+                raise
+            time.sleep(0.05 * (2 ** attempt))
+    raise last_error
+
+
 @_guard_android_api_errors
 @csrf_exempt
 @require_http_methods(["POST"])
@@ -13369,32 +13406,29 @@ def api_user_heartbeat(request):
         except (TypeError, ValueError):
             return None
 
-    hb, _created = UserHeartbeat.objects.update_or_create(
-        email=email,
-        defaults={
-            'user': django_user,
-            'app_user_id': str(body.get('userId') or ''),
-            'is_logged_in': bool(body.get('isLoggedIn', True)),
-            'is_email_verified': verified,
-            'device_id': str(body.get('deviceId') or ''),
-            'device_model': str(body.get('deviceModel') or ''),
-            'device_type': str(body.get('deviceType') or '')[:10].lower(),
-            'os_version': str(body.get('osVersion') or ''),
-            'app_version': str(body.get('appVersion') or ''),
-            'current_screen': str(activity.get('currentScreen') or ''),
-            'is_playing': bool(activity.get('isPlaying', False)),
-            'playback_position_ms': _int_or_none(activity.get('playbackPositionMs')) or 0,
-            'duration_ms': _int_or_none(activity.get('durationMs')) or 0,
-            'media_title': str(activity.get('mediaTitle') or ''),
-            'media_id': _int_or_none(activity.get('mediaId')),
-            'media_is_tv': bool(activity.get('isTv', False)),
-            'season': _int_or_none(activity.get('season')),
-            'episode': _int_or_none(activity.get('episode')),
-            'player_engine': str(activity.get('playerEngine') or ''),
-            'recent_actions': (activity.get('recentActions') or [])[:50],
-            'ip_address': _get_client_ip(request) or None,
-        },
-    )
+    hb = _heartbeat_upsert(email, {
+        'user': django_user,
+        'app_user_id': str(body.get('userId') or ''),
+        'is_logged_in': bool(body.get('isLoggedIn', True)),
+        'is_email_verified': verified,
+        'device_id': str(body.get('deviceId') or ''),
+        'device_model': str(body.get('deviceModel') or ''),
+        'device_type': str(body.get('deviceType') or '')[:10].lower(),
+        'os_version': str(body.get('osVersion') or ''),
+        'app_version': str(body.get('appVersion') or ''),
+        'current_screen': str(activity.get('currentScreen') or ''),
+        'is_playing': bool(activity.get('isPlaying', False)),
+        'playback_position_ms': _int_or_none(activity.get('playbackPositionMs')) or 0,
+        'duration_ms': _int_or_none(activity.get('durationMs')) or 0,
+        'media_title': str(activity.get('mediaTitle') or ''),
+        'media_id': _int_or_none(activity.get('mediaId')),
+        'media_is_tv': bool(activity.get('isTv', False)),
+        'season': _int_or_none(activity.get('season')),
+        'episode': _int_or_none(activity.get('episode')),
+        'player_engine': str(activity.get('playerEngine') or ''),
+        'recent_actions': (activity.get('recentActions') or [])[:50],
+        'ip_address': _get_client_ip(request) or None,
+    })
 
     _record_heartbeat_activity(hb)
     _link_installs_for_heartbeat(hb)
@@ -15438,9 +15472,29 @@ def ajax_record_play_progress(request):
     season_number = data.get('season_number')
     episode_number = data.get('episode_number')
     episode_title = data.get('episode_title', '')
-    duration_seconds = int(data.get('duration_seconds', 0))
-    total_duration_seconds = int(data.get('total_duration_seconds', 0))
-    completed = data.get('completed', False)
+
+    def _as_int(value, default=0):
+        """A safe int for values a browser sends as number, string, null or NaN."""
+        try:
+            return int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+    def _as_optional_int(value):
+        return None if value is None or value == '' else _as_int(value)
+
+    duration_seconds = max(0, _as_int(data.get('duration_seconds')))
+    total_duration_seconds = max(0, _as_int(data.get('total_duration_seconds')))
+    season_number = _as_optional_int(season_number)
+    episode_number = _as_optional_int(episode_number)
+    # A browser that has not loaded the media yet sends NaN, which JSON turns
+    # into null. ``completed`` is a non-null column, so coerce it here instead
+    # of letting the database raise IntegrityError (500).
+    completed_raw = data.get('completed', False)
+    if isinstance(completed_raw, str):
+        completed = completed_raw.strip().lower() in ('1', 'true', 'yes', 'on')
+    else:
+        completed = bool(completed_raw)
 
     if not tmdb_id:
         return JsonResponse({'success': False, 'message': 'tmdb_id required'})

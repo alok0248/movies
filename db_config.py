@@ -39,16 +39,28 @@ def activate_external_db():
     doing so during settings.py import raises AppRegistryNotReady, which
     is why the old _load_external_from_model() path silently never worked.
     """
+    import warnings
+
     from django.conf import settings
     from core.models import DBConnectionConfig, DBRoutingConfig
 
+    # These reads happen before the app registry is flagged ready (that is the
+    # only moment the alias can be registered), so Django logs its "accessing
+    # the database during app initialization" warning on every worker boot.
+    # The queries are intentional; silence only that one message.
     try:
-        routing = DBRoutingConfig.get_config()
-        if not routing.use_external_db:
-            return
-        conn = DBConnectionConfig.objects.filter(is_active=True, is_default=True).first()
-        if not conn:
-            return
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                'ignore',
+                message=r'Accessing the database during app initialization.*',
+                category=RuntimeWarning,
+            )
+            routing = DBRoutingConfig.get_config()
+            if not routing.use_external_db:
+                return
+            conn = DBConnectionConfig.objects.filter(is_active=True, is_default=True).first()
+            if not conn:
+                return
     except Exception:
         return
 

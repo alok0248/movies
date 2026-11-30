@@ -121,6 +121,9 @@ var MovieInExtract = (function () {
 
   /* ── API call: direct to speedracelight (CORS: *), with SW proxy fallback ── */
   async function apiCall(path, fields) {
+    /* Callers pass 'api/...'; BASE has no trailing slash, so a missing leading
+       slash used to build 'api.speedracelight.comapi/...' (404/403). */
+    path = '/' + String(path || '').replace(/^\/+/, '');
     var body = new URLSearchParams(fields).toString();
     var hdrs = sessionHeaders();
 

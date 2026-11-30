@@ -259,6 +259,9 @@ urlpatterns = [
     path('admin-dashboard/system-resources/', views.system_resource_dashboard, name='system_resource_dashboard'),
     path('admin-dashboard/system-resources/data/', views.ajax_system_resource_dashboard, name='ajax_system_resource_dashboard'),
     path('api/android-apps/<slug:app_slug>/', views.android_app_endpoint, name='android_app_endpoint'),
+    # Older app builds drop the trailing slash; without this alias that is a
+    # 404 in the error ledger instead of a normal handshake.
+    path('api/android-apps/<slug:app_slug>', views.android_app_endpoint),
     path('api/android-apps/<slug:app_slug>/log/', views.android_app_log_endpoint, name='android_app_log_endpoint'),
     path('movies/', views.movie_list, name='movie_list'),
     path('movies/id/<int:movie_id>/', views.movie_detail_by_id, name='movie_detail_by_id'),

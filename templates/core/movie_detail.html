@@ -1492,7 +1492,7 @@ var _wb = document.getElementById('wikipedia-btn'); if (_wb) _wb.addEventListene
         var now = Date.now();
         if (now - _lastSave < 5000) return;
         _lastSave = now;
-        var completed = v.duration && (v.currentTime / v.duration) > 0.95;
+        var completed = !!(v.duration > 0 && (v.currentTime / v.duration) > 0.95);
         _saveProgress(_progressKey, {
             pos: Math.floor(v.currentTime),
             dur: totalDuration || Math.floor(v.duration || 0),
@@ -1506,7 +1506,7 @@ var _wb = document.getElementById('wikipedia-btn'); if (_wb) _wb.addEventListene
     function syncToServer() {
         var v = getVideoEl();
         if (!v || !v.currentTime || v.currentTime < 5) return;
-        var completed = v.duration && (v.currentTime / v.duration) > 0.95;
+        var completed = !!(v.duration > 0 && (v.currentTime / v.duration) > 0.95);
         var payload = {
             tmdb_id: MOVIE_ID,
             media_type: 'movie',
