@@ -75,14 +75,16 @@ Configuration (environment variables, read in
 | Var | Default | Meaning |
 |---|---|---|
 | `DJANGO_STAFF_OTP` | `1` (on) | Require the emailed code for staff admin access. |
-| `DJANGO_STAFF_OTP_FAIL_OPEN` | `1` | Let an admin in when the code cannot be mailed (SMTP outage) rather than locking everyone out. |
+| `DJANGO_STAFF_OTP_FAIL_OPEN` | `0` in production, `1` in development | Let an admin in when the code cannot be mailed (SMTP outage) rather than locking everyone out. |
 | `STAFF_OTP_TTL_SECONDS` | `43200` | How long one verification lasts. |
 
 Safety notes: the gate is **forced off under the test runner** so the suite needs
 no mailbox; the MFA tests turn it back on with `override_settings`. A staff row
 with **no email** is passed through (it cannot receive a code). With
-`DJANGO_STAFF_OTP_FAIL_OPEN=1`, an SMTP outage logs a warning and lets the admin
-through — availability over a temporarily weaker second factor.
+`DJANGO_STAFF_OTP_FAIL_OPEN=1`, an SMTP outage logs an error and lets the admin
+through — availability over a temporarily weaker second factor. It is **off in
+production**, where a mail outage must not lift the second factor; the screen
+then says the code could not be sent and asks for another administrator.
 
 ### 2.2 Existing controls (baseline, unchanged)
 

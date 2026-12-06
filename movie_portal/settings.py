@@ -318,8 +318,13 @@ if 'test' in sys.argv:
 # ---------------------------------------------------------------------------
 # A staff/superuser account must type back an emailed code before any admin page
 # opens — see core.staff_mfa. On by default; set DJANGO_STAFF_OTP=0 to disable.
-# STAFF_OTP_FAIL_OPEN lets an administrator in when the code cannot be mailed,
-# so an SMTP outage never locks everyone out of the dashboard.
+# STAFF_OTP_FAIL_OPEN lets an administrator in when the code cannot be mailed.
+# It is off in production: anyone who can break mail delivery (an expired SMTP
+# credential, a full mailbox, a tripped provider limit) would otherwise skip the
+# second factor and reach the dashboard with just a password. A production
+# operator who would rather risk that than be locked out during an outage sets
+# DJANGO_STAFF_OTP_FAIL_OPEN=1 explicitly. Development keeps it on so a laptop
+# without a working mailer can still open /admin-dashboard/.
 def _env_bool(name, default):
     raw = os.environ.get(name)
     if raw is None:
@@ -328,7 +333,7 @@ def _env_bool(name, default):
 
 
 STAFF_OTP_REQUIRED = _env_bool('DJANGO_STAFF_OTP', True)
-STAFF_OTP_FAIL_OPEN = _env_bool('DJANGO_STAFF_OTP_FAIL_OPEN', True)
+STAFF_OTP_FAIL_OPEN = _env_bool('DJANGO_STAFF_OTP_FAIL_OPEN', ENV != 'prod')
 STAFF_OTP_TTL_SECONDS = int(os.environ.get('STAFF_OTP_TTL_SECONDS', str(12 * 60 * 60)))
 
 # The test runner turns the second factor off so the existing suite is not

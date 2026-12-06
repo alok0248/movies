@@ -1598,7 +1598,8 @@ def staff_otp(request):
     TTL and forwards to the page that was originally asked for.
 
     If the code cannot be mailed and ``STAFF_OTP_FAIL_OPEN`` is on, the visitor
-    is let through with a warning rather than locked out by an SMTP outage.
+    is let through and an error is logged. That flag is off in production, so a
+    mail outage shuts the dashboard rather than lifting the second factor.
     """
     from . import human_verification as hv
     from . import staff_mfa
@@ -1633,7 +1634,9 @@ def staff_otp(request):
         if not staff_mfa.has_live_code(user):
             ok, _err = staff_mfa.issue(user)
             if not ok and staff_mfa.fail_open_enabled():
-                logger.warning('Staff OTP: mail unavailable, letting %s through', user.pk)
+                logger.error(
+                    'Staff OTP: mail unavailable, letting user %s (%s) into the '
+                    'dashboard without a code', user.pk, user.username)
                 staff_mfa.mark_passed(request)
                 return redirect(next_url)
             if not ok:

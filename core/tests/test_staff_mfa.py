@@ -11,7 +11,8 @@ import time
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import Client, TestCase, override_settings
+from django.conf import settings as django_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 
 from core import staff_mfa
 from core.models import StaffLoginOTP
@@ -27,6 +28,22 @@ def _code_from_mail(mock_send):
         if len(token) == 6 and token.isdigit():
             return token
     raise AssertionError('no 6-digit code in the email body: %r' % body)
+
+
+class FailOpenDefaultTest(SimpleTestCase):
+    """Fail-open must be opt-in: an unset flag keeps the second factor on."""
+
+    def test_an_unset_flag_is_fail_closed(self):
+        had_flag = hasattr(django_settings, 'STAFF_OTP_FAIL_OPEN')
+        previous = getattr(django_settings, 'STAFF_OTP_FAIL_OPEN', None)
+        try:
+            del django_settings.STAFF_OTP_FAIL_OPEN
+            self.assertFalse(staff_mfa.fail_open_enabled())
+        finally:
+            if had_flag:
+                django_settings.STAFF_OTP_FAIL_OPEN = previous
+            else:
+                del django_settings.STAFF_OTP_FAIL_OPEN
 
 
 class _Req:

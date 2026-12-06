@@ -10,10 +10,12 @@ Design choices, all deliberate:
 * **Off unless switched on.** ``settings.STAFF_OTP_REQUIRED`` defaults to True,
   but the test runner forces it off (see ``settings.py``) so the existing suite
   does not need a mailbox. ``override_settings`` turns it on for the MFA tests.
-* **Fail open on a mail outage.** If the code cannot be sent and
-  ``STAFF_OTP_FAIL_OPEN`` is on (the default), the visitor is let through and a
-  warning is logged. Locking every administrator out because SMTP is down is a
-  worse outcome than a temporarily weaker second factor.
+* **Fail closed on a mail outage in production.** If the code cannot be sent
+  and ``STAFF_OTP_FAIL_OPEN`` is on, the visitor is let through and an error is
+  logged. That flag defaults to on in development only: in production a mail
+  outage must not hand the dashboard to whoever knows a staff password, so an
+  operator has to opt in (``DJANGO_STAFF_OTP_FAIL_OPEN=1``) if they would
+  rather have availability than the second factor.
 * **No address, no challenge.** A staff row with no email cannot receive a code,
   so it is let through rather than stranded — the same reasoning that makes
   ``is_email_verified`` trust staff.
@@ -169,4 +171,5 @@ def verify(user, code):
 
 
 def fail_open_enabled():
-    return bool(getattr(settings, 'STAFF_OTP_FAIL_OPEN', True))
+    """True only when fail-open was configured on purpose (default: off)."""
+    return bool(getattr(settings, 'STAFF_OTP_FAIL_OPEN', False))
