@@ -273,3 +273,55 @@ class PersonPageTest(MailFollowUpBase):
             reverse('person_overview', args=['reader@example.com']))
         self.assertEqual(200, response.status_code)
         self.assertContains(response, 'reader@example.com')
+
+
+class NotificationQueueTest(MailFollowUpBase):
+    """The dedicated queue page: stop, delete, restore, and who did it."""
+
+    def test_the_queue_page_lists_a_queued_message(self):
+        note = self.note(title='Queued note')
+        AppNotificationRecipient.objects.create(
+            notification=note, email='reader@example.com')
+        response = self.client.get(reverse('notification_queue'))
+        self.assertEqual(200, response.status_code)
+        self.assertContains(response, 'Queued note')
+        self.assertContains(response, 'In queue')
+
+    def test_delete_keeps_the_message_and_records_who_deleted_it(self):
+        note = self.note(title='Doomed')
+        self.client.post(reverse('notification_delete', args=[note.id]))
+        note.refresh_from_db()
+        self.assertIsNotNone(note.deleted_at)
+        self.assertEqual('staffer', note.deleted_by)
+        self.assertFalse(note.is_active)
+        # kept, not erased
+        self.assertTrue(AppNotification.objects.filter(id=note.id).exists())
+        response = self.client.get(reverse('notification_queue'), {'state': 'deleted'})
+        self.assertContains(response, 'Doomed')
+        self.assertContains(response, 'staffer')
+
+    def test_a_deleted_message_leaves_the_app_listing(self):
+        from core import mailcenter
+        note = self.note(title='Gone from app')
+        self.client.post(reverse('notification_delete', args=[note.id]))
+        titles = [row['title'] for row in mailcenter._inapp_campaigns()]
+        self.assertNotIn('Gone from app', titles)
+
+    def test_restore_puts_the_message_back_in_the_queue(self):
+        note = self.note(title='Second chance')
+        self.client.post(reverse('notification_delete', args=[note.id]))
+        self.client.post(reverse('notification_restore', args=[note.id]))
+        note.refresh_from_db()
+        self.assertIsNone(note.deleted_at)
+        self.assertEqual('', note.deleted_by)
+        self.assertTrue(note.is_active)
+
+    def test_the_editor_name_is_shown_after_an_edit(self):
+        note = self.note(title='Before', body='Body')
+        self.client.post(reverse('notification_edit', args=[note.id]),
+                         {'title': 'After', 'body': 'Body'})
+        note.refresh_from_db()
+        self.assertEqual('staffer', note.edited_by)
+        self.assertIsNotNone(note.edited_at)
+        response = self.client.get(reverse('notification_queue'), {'state': 'all'})
+        self.assertContains(response, 'staffer')

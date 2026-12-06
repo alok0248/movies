@@ -20,12 +20,14 @@ from urllib.parse import quote
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
-from django.db.models import Q, Sum
+from django.core.paginator import Paginator
+from django.db.models import Count, Q, Sum
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 from django.utils.dateparse import parse_datetime
 
 from . import support as support_desk
@@ -204,6 +206,119 @@ def notification_detail(request, notification_id):
     })
 
 
+def _queue_pending(note):
+    """Recipients a message has not reached yet."""
+    total = getattr(note, 'total', 0) or note.recipients_total or 0
+    delivered = getattr(note, 'delivered', 0) or 0
+    return max(0, total - delivered)
+
+
+def _queue_back(request):
+    """Return to the queue view the admin came from, same-origin only."""
+    nxt = (request.POST.get('next') or request.GET.get('next') or '').strip()
+    if nxt.startswith('/') and not nxt.startswith('//'):
+        return nxt
+    return reverse('notification_queue')
+
+
+@login_required
+@user_passes_test(is_staff_or_superuser)
+def notification_queue(request):
+    """Every message in the app's queue, and every one taken out of it.
+
+    One dedicated page rather than a row in a folder: a message can be stopped
+    (still visible, no longer delivered), deleted from the queue, or restored.
+    A deleted message is kept whole with the name of the admin who removed it,
+    so the Deleted list is a record, not a bin that empties.
+    """
+    state = (request.GET.get('state') or 'queued').lower()
+    if state not in ('queued', 'sent', 'stopped', 'deleted', 'all'):
+        state = 'queued'
+    q = (request.GET.get('q') or '').strip()
+
+    recent_qs = AppNotification.objects.select_related('app').annotate(
+        total=Count('recipients', distinct=True),
+        delivered=Count('recipients', distinct=True,
+                        filter=~Q(recipients__delivered_at=None)),
+        read=Count('recipients', distinct=True,
+                   filter=~Q(recipients__read_at=None)),
+    ).order_by('-created_at')
+    if q:
+        recent_qs = recent_qs.filter(Q(title__icontains=q) | Q(body__icontains=q))
+    recent = list(recent_qs[:500])
+    for note in recent:
+        note.total = note.total or note.recipients_total or 0
+        note.pending = _queue_pending(note)
+
+    counts = {
+        'queued': sum(1 for n in recent
+                      if not n.deleted_at and n.is_active and n.pending),
+        'sent': sum(1 for n in recent
+                    if not n.deleted_at and n.is_active and not n.pending),
+        'stopped': sum(1 for n in recent if not n.deleted_at and not n.is_active),
+        'deleted': sum(1 for n in recent if n.deleted_at),
+        'all': len(recent),
+    }
+
+    def matches(note):
+        if state == 'all':
+            return True
+        if state == 'deleted':
+            return bool(note.deleted_at)
+        if note.deleted_at:
+            return False
+        if state == 'queued':
+            return bool(note.is_active and note.pending)
+        if state == 'sent':
+            return bool(note.is_active and not note.pending)
+        return not note.is_active
+
+    rows = [note for note in recent if matches(note)]
+    page = Paginator(rows, 50).get_page(request.GET.get('page'))
+    return render(request, 'core/admin_notification_queue.html', {
+        'page': page,
+        'total_rows': len(rows),
+        'state': state,
+        'q': q,
+        'counts': counts,
+    })
+
+
+@require_POST
+@login_required
+@user_passes_test(is_staff_or_superuser)
+def notification_delete(request, notification_id):
+    """Take a message out of the queue, keeping it in Deleted with the reason."""
+    note = get_object_or_404(AppNotification, id=notification_id)
+    who = getattr(request.user, 'username', '') or ''
+    note.deleted_at = timezone.now()
+    note.deleted_by = who
+    note.is_active = False
+    note.save(update_fields=['deleted_at', 'deleted_by', 'is_active'])
+    log_action(request, 'notification_delete', '%s #%d' % (note.title[:60], note.id),
+               'removed from the queue')
+    messages.success(request,
+                     '"%s" moved to Deleted. It is off in the app and can be restored.'
+                     % note.title[:60])
+    return redirect(_queue_back(request))
+
+
+@require_POST
+@login_required
+@user_passes_test(is_staff_or_superuser)
+def notification_restore(request, notification_id):
+    """Put a deleted message back in the queue, with its recipients intact."""
+    note = get_object_or_404(AppNotification, id=notification_id)
+    note.deleted_at = None
+    note.deleted_by = ''
+    note.is_active = True
+    note.save(update_fields=['deleted_at', 'deleted_by', 'is_active'])
+    log_action(request, 'notification_restore', '%s #%d' % (note.title[:60], note.id),
+               'restored to the queue')
+    messages.success(request, '"%s" is back in the queue.' % note.title[:60])
+    return redirect(_queue_back(request))
+
+
 @login_required
 @user_passes_test(is_staff_or_superuser)
 def notification_toggle(request, notification_id):
@@ -285,7 +400,10 @@ def notification_edit(request, notification_id):
             note.title = title
             note.body = body
             note.link_url = link_url
-            note.save(update_fields=['title', 'body', 'link_url'])
+            note.edited_at = timezone.now()
+            note.edited_by = getattr(request.user, 'username', '') or ''
+            note.save(update_fields=['title', 'body', 'link_url',
+                                     'edited_at', 'edited_by'])
             # Keep the wording that was just replaced: an edit that makes a
             # message worse can then be read and copied back, not guessed at.
             NotificationRevision.objects.create(
@@ -798,7 +916,9 @@ def api_notifications(request):
                          else AppNotification.AUDIENCE_UNSUBSCRIBED))
     match |= Q(audience=AppNotification.AUDIENCE_SELECTED, recipients__email=email)
 
-    notes = AppNotification.objects.filter(match, is_active=True, sent_at__isnull=False)
+    notes = AppNotification.objects.filter(match, is_active=True,
+                                          sent_at__isnull=False,
+                                          deleted_at__isnull=True)
     if since:
         try:
             notes = notes.filter(sent_at__gt=parse_datetime(since) or timezone.now())

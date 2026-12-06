@@ -1307,6 +1307,20 @@ class AndroidApp(models.Model):
         max_length=255, blank=True, default='',
         help_text="Allowed build identifier. Supports comma-separated lists and ranges (e.g., 1.0.0, 1.0.1 or 1-10)"
     )
+    distribution_channel = models.CharField(
+        max_length=20, blank=True, default='',
+        choices=[
+            ('', 'Not set'),
+            ('play', 'Google Play'),
+            ('github', 'GitHub / sideload'),
+            ('other', 'Other'),
+        ],
+        help_text=(
+            "Where this build is distributed. Accounts created or signed in through "
+            "this app are tagged with it (SyncedUser.channel), which is how the "
+            "dashboard tells Google Play users from GitHub/sideload users."
+        ),
+    )
     apk_file = models.FileField(upload_to='android_apks/', blank=True, null=True)
     json_payload = models.JSONField(default=dict, blank=True)
     is_active = models.BooleanField(default=True)
@@ -1868,6 +1882,42 @@ class SyncedUser(models.Model):
     # Whether the address has been proven (Google token, emailed OTP, or the
     # web registration flow) rather than merely typed into a form.
     is_email_verified = models.BooleanField(default=False)
+    # Which app this account signed up / signed in through. ``source_app``
+    # keeps the row for the analytics view; ``channel`` is a snapshot of that
+    # app's distribution_channel ('play', 'github', ...) so the split survives
+    # the app row being deleted. Both are written by _tag_user_source().
+    source_app = models.ForeignKey(
+        'AndroidApp', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='synced_users',
+        help_text="Android app the account registered or signed in through.",
+    )
+    channel = models.CharField(
+        max_length=20, blank=True, default='', db_index=True,
+        help_text="play / github / other, copied from source_app.distribution_channel.",
+    )
+
+    @property
+    def channel_slug(self):
+        """The channel this account belongs to, 'unset' when unknown.
+
+        ``channel`` is a snapshot taken at sign-in. Accounts that predate the
+        column have it blank, so the app they came from answers instead - the
+        split covers old users rather than reporting them all as unknown.
+        """
+        value = (self.channel or '').strip()
+        if not value and self.source_app_id:
+            value = (getattr(self.source_app, 'distribution_channel', '') or '').strip()
+        return value or 'unset'
+
+    @property
+    def channel_label(self):
+        """channel_slug as the label the dashboard prints."""
+        return {
+            'play': 'Google Play',
+            'github': 'GitHub / sideload',
+            'other': 'Other',
+        }.get(self.channel_slug, 'Not set')
+
     app_version = models.CharField(max_length=50, blank=True, default='')
     build_number = models.IntegerField(default=0)
     device_id = models.CharField(max_length=100, blank=True, default='')
@@ -4208,6 +4258,18 @@ class AppNotification(models.Model):
     corrects = models.ForeignKey('self', null=True, blank=True,
                                  on_delete=models.SET_NULL,
                                  related_name='corrections')
+    # Who last changed the text, and when. The previous wording is kept in
+    # ``NotificationRevision``; this is the credit (and the blame) for the
+    # current one.
+    edited_at = models.DateTimeField(null=True, blank=True)
+    edited_by = models.CharField(max_length=150, blank=True, default='',
+                                 db_default='')
+    # Deleting a notification removes it from the app without destroying the
+    # record: it moves to the queue page's Deleted list with who removed it,
+    # and can be put back. Nothing is ever lost here.
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    deleted_by = models.CharField(max_length=150, blank=True, default='',
+                                  db_default='')
 
     class Meta:
         ordering = ['-created_at']
@@ -4216,6 +4278,10 @@ class AppNotification(models.Model):
 
     def __str__(self):
         return self.title
+
+    @property
+    def is_deleted(self):
+        return self.deleted_at is not None
 
     @property
     def delivered_count(self):

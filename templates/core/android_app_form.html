@@ -48,6 +48,13 @@
                         {% if form.allowed_build_id.errors %}<div class="text-danger small mt-1">{{ form.allowed_build_id.errors|join:', ' }}</div>{% endif %}
                     </div>
 
+                    <div class="col-md-6">
+                        <label class="adm-label text-white">{{ form.distribution_channel.label }}</label>
+                        {{ form.distribution_channel }}
+                        <div class="form-text text-secondary">{{ form.distribution_channel.help_text }}</div>
+                        {% if form.distribution_channel.errors %}<div class="text-danger small mt-1">{{ form.distribution_channel.errors|join:', ' }}</div>{% endif %}
+                    </div>
+
                     <div class="col-12">
                         <label class="adm-label text-white">{{ form.apk_file.label }}</label>
                         {% comment %}

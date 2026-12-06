@@ -145,6 +145,12 @@ urlpatterns = [
     path('admin-dashboard/notifications/<int:notification_id>/edit/', notification_views.notification_edit, name='notification_edit'),
     path('admin-dashboard/notifications/<int:notification_id>/correct/',
          notification_views.notification_correct, name='notification_correct'),
+    path('admin-dashboard/notifications/queue/',
+         notification_views.notification_queue, name='notification_queue'),
+    path('admin-dashboard/notifications/<int:notification_id>/delete/',
+         notification_views.notification_delete, name='notification_delete'),
+    path('admin-dashboard/notifications/<int:notification_id>/restore/',
+         notification_views.notification_restore, name='notification_restore'),
     path('admin-dashboard/notifications/user-search/', notification_views.synced_user_search, name='synced_user_search'),
     # Messages users write to the admin from the app inbox, and the answers.
     path('admin-dashboard/user-messages/', notification_views.user_messages_admin, name='user_messages_admin'),

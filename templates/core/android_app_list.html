@@ -26,6 +26,7 @@
                             <th>Slug</th>
                             <th>Allowed Endpoint</th>
                             <th>Build ID</th>
+                            <th>Channel</th>
                             <th>Status</th>
                             <th>Total Connections</th>
                             <th>Last Accessed</th>
@@ -55,6 +56,17 @@
                             <td><code>{{ app.allowed_endpoint|default:'-' }}</code></td>
                             <td><code>{{ app.allowed_build_id|default:'-' }}</code></td>
                             <td>
+                                {% if app.distribution_channel == 'play' %}
+                                    <span class="adm-badge is-ok">Google Play</span>
+                                {% elif app.distribution_channel == 'github' %}
+                                    <span class="adm-badge">GitHub / sideload</span>
+                                {% elif app.distribution_channel == 'other' %}
+                                    <span class="adm-badge is-off">Other</span>
+                                {% else %}
+                                    <span class="text-secondary">Not set</span>
+                                {% endif %}
+                            </td>
+                            <td>
                                 {% if app.is_active %}
                                     <span class="adm-badge is-ok">Active</span>
                                 {% else %}
@@ -73,7 +85,7 @@
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="7" class="text-center text-secondary py-5">No Android apps saved yet.</td>
+                            <td colspan="8" class="text-center text-secondary py-5">No Android apps saved yet.</td>
                         </tr>
                         {% endfor %}
                     </tbody>

@@ -378,6 +378,7 @@ def _email_campaigns(limit=300, q=''):
 def _inapp_campaigns():
     """In-app messages as list rows: pending = not fetched by a device yet."""
     notes = (AppNotification.objects
+             .filter(deleted_at__isnull=True)
              .annotate(
                  total=Count('recipients', distinct=True),
                  delivered=Count('recipients', distinct=True,
@@ -430,7 +431,8 @@ def _folder_counts():
         'sent': (EmailSendLog.objects.filter(batch__gt='')
                  .values('batch').distinct().count()
                  + EmailSendLog.objects.filter(batch='').count()),
-        'notifications': AppNotification.objects.filter(is_active=True).count(),
+        'notifications': AppNotification.objects.filter(
+            is_active=True, deleted_at__isnull=True).count(),
         'devices': AccountDevice.objects.count(),
     }
 
@@ -447,7 +449,7 @@ def _stats():
         'failed': base.filter(status=EmailSendLog.STATUS_FAILED).count(),
         'campaigns': (base.filter(batch__gt='').values('batch').distinct().count()
                       + base.filter(batch='').count()),
-        'inapp': AppNotification.objects.count(),
+        'inapp': AppNotification.objects.filter(deleted_at__isnull=True).count(),
         'inbox_open': _open_thread_count(),
         'inbox_total': UserMessage.objects.count(),
         'devices': AccountDevice.objects.count(),
@@ -722,7 +724,8 @@ def mail_center(request):
     elif folder == 'notifications':
         # Search in the query, then page the result: filtering a 200-row slice in
         # Python hid every older message and made a search look like data loss.
-        notes_qs = AppNotification.objects.select_related('app')
+        notes_qs = AppNotification.objects.select_related('app').filter(
+            deleted_at__isnull=True)
         if q:
             notes_qs = notes_qs.filter(Q(title__icontains=q) | Q(body__icontains=q))
         notes_qs = notes_qs.annotate(

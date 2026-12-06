@@ -97,6 +97,8 @@
                 &middot; sent {{ note.sent_at|date:"d M Y H:i"|default:"not sent" }}
                 {% if note.created_by %} &middot; by {{ note.created_by }}{% endif %}
                 {% if note.app %} &middot; {{ note.app.name|default:note.app.slug }}{% else %} &middot; all apps{% endif %}
+                {% if note.edited_by %} &middot; last edited by {{ note.edited_by }} {{ note.edited_at|date:"d M Y H:i" }}{% endif %}
+                {% if note.deleted_by %} &middot; removed from the queue by {{ note.deleted_by }} {{ note.deleted_at|date:"d M Y H:i" }}{% endif %}
             </div>
         </div>
         <span class="nd-pill {% if note.is_active %}is-on{% else %}is-off{% endif %}">

@@ -1,0 +1,153 @@
+{% extends 'core/admin_base.html' %}
+{% block title %}Notification queue{% endblock %}
+
+{% block content %}
+<style>
+    .nq-tabs { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:1rem; }
+    .nq-tab { padding:.4rem .8rem; border-radius:999px; font-size:.85rem; text-decoration:none;
+              background:rgba(0,0,0,.05); color:inherit; display:inline-flex; gap:.4rem; align-items:center; }
+    .nq-tab.is-active { background:var(--adm-accent, #2563eb); color:#fff; }
+    .nq-tab b { font-weight:600; }
+    .nq-search { display:flex; gap:.5rem; margin-bottom:.75rem; }
+    .nq-search input[type="text"] { flex:1; max-width:26rem; padding:.35rem .6rem; border-radius:8px;
+                                    border:1px solid rgba(0,0,0,.15); }
+    .nq-table { width:100%; border-collapse:collapse; font-size:.88rem; }
+    .nq-table th { text-align:left; font-size:.72rem; text-transform:uppercase; letter-spacing:.06em;
+                   opacity:.6; padding:.5rem .45rem; border-bottom:1px solid rgba(0,0,0,.1); }
+    .nq-table td { padding:.55rem .45rem; border-bottom:1px solid rgba(0,0,0,.05); vertical-align:top; }
+    .nq-title { font-weight:600; }
+    .nq-sub { font-size:.78rem; opacity:.65; }
+    .nq-pill { display:inline-block; padding:.12rem .5rem; border-radius:999px; font-size:.72rem;
+               background:rgba(0,0,0,.06); }
+    .nq-pill.is-queued { background:rgba(37,99,235,.14); }
+    .nq-pill.is-deleted { background:rgba(220,38,38,.14); }
+    .nq-pill.is-stopped { background:rgba(245,158,11,.18); }
+    .nq-pill.is-sent { background:rgba(22,163,74,.14); }
+    .nq-actions { display:flex; flex-wrap:wrap; gap:.3rem; align-items:center; }
+    .nq-actions form { margin:0; }
+    .nq-who { font-size:.78rem; opacity:.75; }
+</style>
+
+<div class="d-flex align-items-center justify-content-between mb-2">
+    <div>
+        <h2 style="margin:0">Notification queue</h2>
+        <div class="nq-sub">Every message the app may show, plus everything taken out of the queue — kept, with who did it.</div>
+    </div>
+    <a class="adm-btn is-sm" href="{% url 'mail_center' %}?folder=compose">
+        <i class="fas fa-plus"></i> New message
+    </a>
+</div>
+
+<div class="nq-tabs">
+    <a class="nq-tab{% if state == 'queued' %} is-active{% endif %}" href="?state=queued{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
+        <i class="fas fa-hourglass-half"></i> Queued <b>{{ counts.queued }}</b>
+    </a>
+    <a class="nq-tab{% if state == 'sent' %} is-active{% endif %}" href="?state=sent{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
+        <i class="fas fa-check-double"></i> Sent <b>{{ counts.sent }}</b>
+    </a>
+    <a class="nq-tab{% if state == 'stopped' %} is-active{% endif %}" href="?state=stopped{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
+        <i class="fas fa-pause"></i> Stopped <b>{{ counts.stopped }}</b>
+    </a>
+    <a class="nq-tab{% if state == 'deleted' %} is-active{% endif %}" href="?state=deleted{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
+        <i class="fas fa-trash-can"></i> Deleted <b>{{ counts.deleted }}</b>
+    </a>
+    <a class="nq-tab{% if state == 'all' %} is-active{% endif %}" href="?state=all{% if q %}&amp;q={{ q|urlencode }}{% endif %}">
+        <i class="fas fa-layer-group"></i> All <b>{{ counts.all }}</b>
+    </a>
+</div>
+
+<form method="get" action="{% url 'notification_queue' %}" class="nq-search">
+    <input type="hidden" name="state" value="{{ state }}">
+    <input type="text" name="q" value="{{ q }}" placeholder="Search title or text">
+    <button class="adm-btn is-sm" type="submit">Search</button>
+</form>
+
+<div class="adm-card">
+    <table class="nq-table">
+        <thead>
+            <tr>
+                <th>Message</th>
+                <th>Recipients</th>
+                <th>Delivered</th>
+                <th>Seen</th>
+                <th>State</th>
+                <th>Last edit</th>
+                <th>Removed</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for n in page %}
+            <tr>
+                <td>
+                    <a class="nq-title" href="{% url 'notification_detail' n.id %}">{{ n.title|truncatechars:60 }}</a>
+                    <div class="nq-sub">
+                        {{ n.get_audience_display }}{% if n.app %} · {{ n.app.name|default:n.app.slug }}{% endif %}
+                        · {{ n.sent_at|default:n.created_at|date:"d M Y H:i" }}
+                    </div>
+                </td>
+                <td>{{ n.total }}{% if n.pending %} <span class="nq-sub">({{ n.pending }} queued)</span>{% endif %}</td>
+                <td>{{ n.delivered }}</td>
+                <td>{{ n.read }}</td>
+                <td>
+                    {% if n.deleted_at %}
+                    <span class="nq-pill is-deleted">Deleted</span>
+                    {% elif not n.is_active %}
+                    <span class="nq-pill is-stopped">Stopped</span>
+                    {% elif n.pending %}
+                    <span class="nq-pill is-queued">In queue</span>
+                    {% else %}
+                    <span class="nq-pill is-sent">Delivered</span>
+                    {% endif %}
+                </td>
+                <td class="nq-who">
+                    {% if n.edited_by %}{{ n.edited_by }}<br><span class="nq-sub">{{ n.edited_at|date:"d M H:i" }}</span>{% else %}—{% endif %}
+                </td>
+                <td class="nq-who">
+                    {% if n.deleted_by %}{{ n.deleted_by }}<br><span class="nq-sub">{{ n.deleted_at|date:"d M H:i" }}</span>{% else %}—{% endif %}
+                </td>
+                <td>
+                    <div class="nq-actions">
+                        {% if n.deleted_at %}
+                        <form method="post" action="{% url 'notification_restore' n.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button class="adm-btn is-sm" type="submit" title="Put it back in the queue">
+                                <i class="fas fa-rotate-left"></i> Restore
+                            </button>
+                        </form>
+                        {% else %}
+                        <form method="post" action="{% url 'notification_toggle' n.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button class="adm-btn is-sm{% if n.is_active %} is-quiet{% endif %}" type="submit"
+                                    title="{% if n.is_active %}Stop delivering this message{% else %}Start delivering again{% endif %}">
+                                <i class="fas {% if n.is_active %}fa-pause{% else %}fa-play{% endif %}"></i>
+                                {% if n.is_active %}Stop{% else %}Start{% endif %}
+                            </button>
+                        </form>
+                        <a class="adm-btn is-sm" href="{% url 'notification_edit' n.id %}?next={{ request.get_full_path|urlencode }}"
+                           title="Edit the text"><i class="fas fa-pen"></i></a>
+                        <form method="post" action="{% url 'notification_delete' n.id %}"
+                              onsubmit="return confirm('Remove this message from the queue? It stays in Deleted and can be restored.');">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button class="adm-btn is-sm is-quiet" type="submit" title="Delete from the queue">
+                                <i class="fas fa-trash-can"></i>
+                            </button>
+                        </form>
+                        {% endif %}
+                    </div>
+                </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="8" class="nq-sub" style="padding:1.2rem">
+                Nothing in this list{% if q %} for “{{ q }}”{% endif %}.
+            </td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% include 'core/_adm_pager.html' with pg=page %}
+{% endblock %}

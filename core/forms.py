@@ -281,12 +281,13 @@ class AndroidAppForm(forms.ModelForm):
 
     class Meta:
         model = AndroidApp
-        fields = ['name', 'slug', 'allowed_endpoint', 'allowed_build_id', 'apk_file', 'access_username', 'access_password', 'is_active', 'data_retention_days', 'log_collection_enabled', 'log_retention_days']
+        fields = ['name', 'slug', 'allowed_endpoint', 'allowed_build_id', 'distribution_channel', 'apk_file', 'access_username', 'access_password', 'is_active', 'data_retention_days', 'log_collection_enabled', 'log_retention_days']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'e.g., My Movie App'}),
             'slug': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'auto-generated-if-empty'}),
             'allowed_endpoint': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'e.g., com.example.app or #225, #226, #225-#250'}),
             'allowed_build_id': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'e.g., 1.0.0, 102, build-2026-07'}),
+            'distribution_channel': forms.Select(attrs={'class': 'form-control'}),
             'apk_file': forms.ClearableFileInput(attrs={'class': 'form-control'}),
             'access_username': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Endpoint username for Basic Auth'}),
             'access_password': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Endpoint password for Basic Auth'}),

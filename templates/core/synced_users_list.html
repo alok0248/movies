@@ -52,6 +52,18 @@
         </div>
     </div>
 
+    <!-- Which store the account came through. A Google Play payment and a
+         sideloaded build are handled differently, so the list can be cut by
+         channel before anything else is read. -->
+    <div class="d-flex align-items-center gap-2 flex-wrap mb-3">
+        <span class="text-secondary small me-1"><i class="fas fa-store me-1"></i>Channel</span>
+        <a href="?channel=all" class="adm-btn is-sm{% if channel == 'all' %} is-ok{% endif %}">All ({{ channel_counts.all }})</a>
+        <a href="?channel=play" class="adm-btn is-sm{% if channel == 'play' %} is-ok{% endif %}">Google Play ({{ channel_counts.play }})</a>
+        <a href="?channel=github" class="adm-btn is-sm{% if channel == 'github' %} is-ok{% endif %}">GitHub / sideload ({{ channel_counts.github }})</a>
+        <a href="?channel=other" class="adm-btn is-sm{% if channel == 'other' %} is-ok{% endif %}">Other ({{ channel_counts.other }})</a>
+        <a href="?channel=unset" class="adm-btn is-sm{% if channel == 'unset' %} is-ok{% endif %}">Not set ({{ channel_counts.unset }})</a>
+    </div>
+
     <!-- Users Table -->
     <div class="adm-card bg-dark border-secondary shadow-lg">
         <div class="adm-card-head border-secondary d-flex justify-content-between align-items-center">
@@ -70,6 +82,7 @@
                             <th>Email</th>
                             <th>Device</th>
                             <th>App Version</th>
+                            <th>Channel</th>
                             <th>Subscription</th>
                             <th>Plan</th>
                             <th>Valid Until</th>
@@ -115,6 +128,22 @@
                             {% endwith %}
                             {% endwith %}
                             <td>
+                                {% if u.channel_slug == 'play' %}
+                                    <span class="adm-badge is-ok"><i class="fab fa-google-play me-1"></i>{{ u.channel_label }}</span>
+                                {% elif u.channel_slug == 'github' %}
+                                    <span class="adm-badge"><i class="fab fa-github me-1"></i>{{ u.channel_label }}</span>
+                                {% elif u.channel_slug == 'other' %}
+                                    <span class="adm-badge is-off">{{ u.channel_label }}</span>
+                                {% else %}
+                                    <span class="text-secondary">{{ u.channel_label }}</span>
+                                {% endif %}
+                                {% if u.source_app %}<div class="text-secondary small">{{ u.source_app.name|default:u.source_app.slug }}</div>{% endif %}
+                            </td>
+                            {% with beat=hb_map %}
+                            {% with hb=beat|get_item:u.email %}
+                            {% endwith %}
+                            {% endwith %}
+                            <td>
                                 {% if u.is_subscribed %}
                                     <span class="adm-badge is-ok"><i class="fas fa-check me-1"></i>Subscribed</span>
                                 {% else %}
@@ -127,7 +156,7 @@
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="9" class="text-center text-secondary py-5">
+                            <td colspan="10" class="text-center text-secondary py-5">
                                 <i class="fas fa-inbox fa-2x mb-2 d-block"></i>
                                 No synced users yet. Users will appear here when they connect via the sync API.
                             </td>

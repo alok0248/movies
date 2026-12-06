@@ -11536,6 +11536,18 @@ def _app_from_request(request, candidates):
     if slug:
         return candidates.filter(slug=slug).first()
 
+    # Endpoints without a slug (/api/user/register, /api/user/login,
+    # /api/user/google-login) still name their build: the client sends
+    # X-Android-Package and the app row lists the packages it accepts. Matching
+    # that before the user agent keeps two apps that share one credential pair
+    # apart, which is what channel reporting (Play vs GitHub) depends on.
+    package_name = (request.headers.get('X-Android-Package') or '').strip()
+    if package_name:
+        for app in candidates:
+            names = [n.strip() for n in (app.allowed_package_names or '').replace('\n', ',').split(',') if n.strip()]
+            if package_name in names:
+                return app
+
     agent = (request.META.get('HTTP_USER_AGENT') or '').lower()
     if agent:
         best = None
@@ -11578,6 +11590,28 @@ def _validate_android_auth(request):
     if refusal is not None:
         return None, refusal
     return app_match, None
+
+
+def _tag_user_source(user_obj, android_app):
+    """Record the channel an account signed up or signed in through.
+
+    Copied from the calling app so the dashboard can report Google Play users
+    separately from GitHub/sideload users without guessing from device data.
+    Only the two columns are written, never the rest of the profile, and a
+    later sign-in from another channel moves the account to that channel.
+    """
+    if user_obj is None or android_app is None:
+        return
+    changed = []
+    if user_obj.source_app_id != android_app.pk:
+        user_obj.source_app = android_app
+        changed.append('source_app')
+    channel = (getattr(android_app, 'distribution_channel', '') or '').strip()
+    if channel and user_obj.channel != channel:
+        user_obj.channel = channel
+        changed.append('channel')
+    if changed:
+        user_obj.save(update_fields=changed)
 
 
 def _user_payload(user_obj, django_user):
@@ -12692,6 +12726,9 @@ def api_user_register(request):
         UserCloudData.objects.create(user=django_user)
         created = True
 
+    # Tag the account with the app that registered it (Play vs GitHub).
+    _tag_user_source(user_obj, app_match)
+
     # Send verification email with link token + 6-digit OTP (app can verify via OTP)
     _auth_rate_limit_record(request, 'api_register', email)
     _token, otp = _issue_verification_email(django_user, request, display_name=display_name)
@@ -12811,6 +12848,8 @@ def api_user_login(request):
         user_obj.app_version = body.get('appVersion', '')
         user_obj.build_number = body.get('buildNumber', 0)
         user_obj.save()
+
+    _tag_user_source(user_obj, app_match)
 
     _record_session(auth_user, 'android', request, device_model=body.get('deviceModel', ''), os_version=body.get('osVersion', ''), app_version=body.get('appVersion', ''))
 
@@ -14215,6 +14254,8 @@ def api_user_google_login(request):
 
     django_user, user_obj, _created = _google_login_account(claims, device=body)
 
+    _tag_user_source(user_obj, app_match)
+
     UserCloudData.objects.get_or_create(user=django_user)
 
     _record_session(django_user, 'android', request,
@@ -14757,14 +14798,44 @@ def ajax_delete_account(request):
     return JsonResponse({'success': True, 'message': 'Your account has been permanently deleted.'})
 
 
+def _channel_q(channel):
+    """Rows belonging to one distribution channel.
+
+    ``channel`` is the snapshot taken when the account signed in; rows from
+    before that column existed have it blank, so the app they came from
+    answers instead. Without that fallback the split would report every older
+    account as 'not set' and the number would be useless.
+    """
+    if channel == 'unset':
+        return (Q(channel='') &
+                (Q(source_app__isnull=True) |
+                 Q(source_app__distribution_channel='')))
+    return (Q(channel=channel) |
+            Q(channel='', source_app__distribution_channel=channel))
+
+
 @login_required
 @user_passes_test(is_staff_or_superuser)
 def synced_users_list(request):
-    """Admin page listing all synced Android users."""
-    users = SyncedUser.objects.all().order_by('-last_synced_at')
+    """Admin page listing all synced Android users, split by channel."""
+    channel = (request.GET.get('channel') or 'all').lower()
+    if channel not in ('play', 'github', 'other', 'unset'):
+        channel = 'all'
+    users = SyncedUser.objects.select_related('source_app').order_by('-last_synced_at')
     total = users.count()
     subscribed = users.filter(is_subscribed=True).count()
     free = total - subscribed
+    # Play vs GitHub is the split an operator acts on: a store payment and a
+    # sideloaded build land in different places, so one number is not enough.
+    channel_counts = {
+        'all': total,
+        'play': users.filter(_channel_q('play')).count(),
+        'github': users.filter(_channel_q('github')).count(),
+        'other': users.filter(_channel_q('other')).count(),
+        'unset': users.filter(_channel_q('unset')).count(),
+    }
+    if channel != 'all':
+        users = users.filter(_channel_q(channel))
     # Latest heartbeat per user, keyed by email, so the table can show online
     # status, platform, app version and real-time activity.
     hb_map = {h.email: h for h in UserHeartbeat.objects.all()}
@@ -14774,6 +14845,8 @@ def synced_users_list(request):
         'subscribed': subscribed,
         'free': free,
         'hb_map': hb_map,
+        'channel': channel,
+        'channel_counts': channel_counts,
     })
 
 
