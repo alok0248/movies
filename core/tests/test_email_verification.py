@@ -272,7 +272,7 @@ class VerificationCompletesTest(TestCase):
 
 
 class InstallPageTest(TestCase):
-    """The Google Play page is public, including while the site gate is on."""
+    """The app download page is public, including while the site gate is on."""
 
     def setUp(self):
         self.client = Client()
@@ -280,7 +280,7 @@ class InstallPageTest(TestCase):
     def test_the_install_page_is_served_without_signing_in(self):
         response = self.client.get('/get-app/')
         self.assertEqual(200, response.status_code)
-        self.assertContains(response, 'play.google.com/store/apps/details?id=com.aistudio.cinestream.vqdpmr')
+        self.assertContains(response, 'https://github.com/alok0248/cinestream_apk_prod/raw/refs/heads/main/app-release.apk')
 
     def test_the_install_page_stays_open_while_the_browse_gate_is_on(self):
         settings_row = SiteSettings.get_settings()
@@ -297,5 +297,5 @@ class InstallPageTest(TestCase):
 
     def test_the_install_page_has_the_download_button(self):
         response = self.client.get('/get-app/')
-        self.assertContains(response, 'Get it on')
-        self.assertContains(response, 'Google Play')
+        self.assertContains(response, 'Download')
+        self.assertContains(response, 'Android APK')

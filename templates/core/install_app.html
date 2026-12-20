@@ -4,7 +4,7 @@
 {% block title %}Get the Android app{% endblock %}
 
 {% block content %}
-{% with play_url="https://play.google.com/store/apps/details?id=com.aistudio.cinestream.vqdpmr&pcampaignid=web_share" %}
+{% with apk_url="https://github.com/alok0248/cinestream_apk_prod/raw/refs/heads/main/app-release.apk" %}
 <style>
     .ga-page { max-width: 1080px; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
 
@@ -161,20 +161,20 @@
 
     <section class="ga-hero">
         <div class="ga-hero-copy">
-            <span class="ga-eyebrow"><i class="fab fa-google-play"></i> Now on Google Play</span>
+            <span class="ga-eyebrow"><i class="fab fa-android"></i> Download for Android</span>
             <h1 class="ga-title">Take {{ site_settings.brand_name|default:"CineStream" }} <span>everywhere</span></h1>
             <p class="ga-lead">
-                Movies, TV shows and live channels in an app built for your phone. Install it free
-                from Google Play, sign in with the same account you use here, and your watchlist,
+                Movies, TV shows and live channels in an app built for your phone. Download the APK
+                directly from this site, sign in with the same account you use here, and your watchlist,
                 history and playback position follow you between the phone and the browser.
             </p>
             <div class="ga-cta-row">
-                <a class="ga-play-btn" href="{{ play_url }}" target="_blank" rel="noopener"
-                   aria-label="Get the app on Google Play">
-                    <i class="fab fa-google-play" aria-hidden="true"></i>
+                <a class="ga-play-btn" href="{{ apk_url }}" target="_blank" rel="noopener"
+                   aria-label="Download the Android app">
+                    <i class="fas fa-download" aria-hidden="true"></i>
                     <span class="ga-play-txt">
-                        <span class="ga-play-small">Get it on</span>
-                        <span class="ga-play-big">Google Play</span>
+                        <span class="ga-play-small">Download</span>
+                        <span class="ga-play-big">Android APK</span>
                     </span>
                 </a>
                 <span class="ga-meta"><b>Free</b> · Android 6.0+</span>
@@ -252,11 +252,11 @@
         </div>
         <div class="ga-detail">
             <div class="ga-detail-k">Offered by</div>
-            <div class="ga-detail-v">AI Studio</div>
+            <div class="ga-detail-v">{{ site_settings.brand_name|default:"CineStream" }}</div>
         </div>
         <div class="ga-detail">
             <div class="ga-detail-k">Source</div>
-            <div class="ga-detail-v">Google Play</div>
+            <div class="ga-detail-v">Direct APK download</div>
         </div>
     </div>
 
@@ -264,16 +264,16 @@
         <h2>Ready when you are</h2>
         <p>Install the app now. It is free, and it uses the account you already have.</p>
         <div class="ga-cta-row">
-            <a class="ga-play-btn" href="{{ play_url }}" target="_blank" rel="noopener"
-               aria-label="Get the app on Google Play">
-                <i class="fab fa-google-play" aria-hidden="true"></i>
+            <a class="ga-play-btn" href="{{ apk_url }}" target="_blank" rel="noopener"
+               aria-label="Download the Android app">
+                <i class="fas fa-download" aria-hidden="true"></i>
                 <span class="ga-play-txt">
-                    <span class="ga-play-small">Get it on</span>
-                    <span class="ga-play-big">Google Play</span>
+                    <span class="ga-play-small">Download</span>
+                    <span class="ga-play-big">Android APK</span>
                 </span>
             </a>
         </div>
-        <p class="ga-note">Opens the Google Play Store listing in a new tab.</p>
+        <p class="ga-note">Downloads the APK file directly. Allow installs from your browser if Android asks.</p>
     </section>
 
 </div>
