@@ -11605,11 +11605,17 @@ def _tag_user_source(user_obj, android_app):
     """
     if user_obj is None or android_app is None:
         return
+    # SyncedUser is routed to the external database while AndroidApp stays on
+    # the default one. The FK column in the external database points at that
+    # database's own (empty) core_androidapp table, so writing the default
+    # database's id fails the constraint. Only link the row when both live in
+    # the same database; the channel snapshot below still records the app.
+    from django.db import router
+    user_db = user_obj._state.db or router.db_for_write(user_obj.__class__)
+    app_db = router.db_for_read(android_app.__class__)
     changed = []
-    if user_obj.source_app_id != android_app.pk:
-        # Set the id, not the object: SyncedUser lives in the external database
-        # and AndroidApp in the default one, so assigning the related object
-        # raises "the current database router prevents this relation".
+    if user_db == app_db and user_obj.source_app_id != android_app.pk:
+        # Set the id, not the object, so the router does not refuse the link.
         user_obj.source_app_id = android_app.pk
         changed.append('source_app')
     channel = (getattr(android_app, 'distribution_channel', '') or '').strip()
