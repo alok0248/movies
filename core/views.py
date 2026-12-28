@@ -12691,7 +12691,10 @@ def api_user_register(request):
 
     # Check if already registered (case-insensitive so Alok.AK639@gmail.com matches alok.ak639@gmail.com)
     existing_user = User.objects.filter(email__iexact=email).first()
-    if existing_user and existing_user.has_usable_password():
+    # An inactive account never proved the address, for example because an
+    # earlier sign-up failed before the OTP was issued. Treat it like a new
+    # sign-up: set the password again and send a fresh code to the mailbox.
+    if existing_user and existing_user.is_active and existing_user.has_usable_password():
         return JsonResponse({'status': 'error', 'message': 'Email is already registered. Please login instead.'}, status=409)
 
     if existing_user:
