@@ -11607,7 +11607,10 @@ def _tag_user_source(user_obj, android_app):
         return
     changed = []
     if user_obj.source_app_id != android_app.pk:
-        user_obj.source_app = android_app
+        # Set the id, not the object: SyncedUser lives in the external database
+        # and AndroidApp in the default one, so assigning the related object
+        # raises "the current database router prevents this relation".
+        user_obj.source_app_id = android_app.pk
         changed.append('source_app')
     channel = (getattr(android_app, 'distribution_channel', '') or '').strip()
     if channel and user_obj.channel != channel:
