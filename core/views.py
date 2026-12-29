@@ -24,7 +24,7 @@ from django.db.models.functions import TruncDate
 from django.views.decorators.http import require_http_methods, require_GET, require_POST
 from django.views.decorators.cache import cache_control
 from django.views.decorators.csrf import csrf_exempt
-from django.db import models, DatabaseError
+from django.db import models, DatabaseError, IntegrityError
 import http.cookiejar
 import urllib.request as _urlreq
 import urllib.error as _urlerr
@@ -1854,20 +1854,63 @@ def ajax_dashboard_stats(request):
 
 
 # Helper functions for ads
+def _activity_client_ip(request):
+    """Client IP for click counting.
+
+    Behind nginx REMOTE_ADDR is always 127.0.0.1, so every visitor shared one
+    UserActivity row per day. Read the forwarded client address first.
+    """
+    forwarded = (request.META.get('HTTP_X_FORWARDED_FOR') or '').split(',')[0].strip()
+    ip = (forwarded
+          or (request.META.get('HTTP_X_REAL_IP') or '').strip()
+          or (request.META.get('REMOTE_ADDR') or '').strip())
+    return ip or '0.0.0.0'
+
+
+def get_or_create_user_activity(user, ip_address, activity_date=None):
+    """Return today's UserActivity row for a user or guest IP. Never raises.
+
+    UserActivity has two unique pairs: (user, activity_date) and
+    (ip_address, activity_date). A guest row for the same IP today therefore
+    blocks creating a second row for that IP, and two parallel first clicks
+    can collide on either pair. get_or_create() raised there and the old
+    fallback get(user=...) then raised DoesNotExist. Here the row is looked
+    up first, an unclaimed guest row is used for a signed-in user, and an
+    IntegrityError retries the same lookup instead of failing the request.
+    """
+    ip_address = ip_address or '0.0.0.0'
+    today = activity_date or timezone.localdate()
+    user_id = getattr(user, 'pk', None)
+
+    def find():
+        if user_id:
+            row = UserActivity.objects.filter(user_id=user_id, activity_date=today).first()
+            if row is not None:
+                return row
+        row = UserActivity.objects.filter(ip_address=ip_address, activity_date=today).first()
+        if row is not None and user_id and row.user_id is None:
+            # Guest row for this IP: claim it for the signed-in user.
+            UserActivity.objects.filter(pk=row.pk, user__isnull=True).update(user_id=user_id)
+            row.user_id = user_id
+        return row
+
+    row = find()
+    if row is not None:
+        return row
+    try:
+        if user_id:
+            return UserActivity.objects.create(user_id=user_id, ip_address=ip_address)
+        return UserActivity.objects.create(ip_address=ip_address)
+    except IntegrityError:
+        # Lost a create race: the other request's row is visible now.
+        return find()
+
+
 def get_user_today_clicks(user, ip_address):
     today = timezone.localdate()
-    try:
-        if user and user.is_authenticated:
-            activity, created = UserActivity.objects.get_or_create(user=user, activity_date=today, defaults={'ip_address': ip_address})
-        else:
-            activity, created = UserActivity.objects.get_or_create(ip_address=ip_address, activity_date=today, defaults={'user': None})
-    except Exception:
-        # Race condition fallback
-        if user and user.is_authenticated:
-            activity = UserActivity.objects.get(user=user, activity_date=today)
-        else:
-            activity = UserActivity.objects.get(ip_address=ip_address, activity_date=today)
-    return activity.clicks_today
+    signed_in = user if (user and getattr(user, 'is_authenticated', False)) else None
+    activity = get_or_create_user_activity(signed_in, ip_address, today)
+    return activity.clicks_today if activity is not None else 0
 
 
 def get_eligible_ads(user, ip_address):
@@ -1880,7 +1923,7 @@ def get_eligible_ads(user, ip_address):
 def ajax_get_autoclick_ads(request):
     """Return fresh eligible auto-click ad URLs + every-N-clicks cadence setting."""
     user = request.user if request.user.is_authenticated else None
-    ip_address = request.META.get('REMOTE_ADDR')
+    ip_address = _activity_client_ip(request)
     try:
         eligible_ads = get_eligible_ads(user, ip_address)
         urls = []
@@ -2428,7 +2471,7 @@ def track_user_click(request):
     Both are protected by server-side 1/s session throttling; clients also throttle.
     """
     user = request.user if request.user.is_authenticated else None
-    ip_address = request.META.get('REMOTE_ADDR')
+    ip_address = _activity_client_ip(request)
     today = timezone.localdate()
     now_ts = int(timezone.now().timestamp())
 
@@ -2441,29 +2484,11 @@ def track_user_click(request):
             request.session['ad_valid_clicks'] = session_clicks
             request.session.modified = True
 
-        try:
-            if user:
-                user_activity, created = UserActivity.objects.get_or_create(
-                    user=user,
-                    activity_date=today,
-                    defaults={'ip_address': ip_address}
-                )
-            else:
-                user_activity, created = UserActivity.objects.get_or_create(
-                    ip_address=ip_address,
-                    activity_date=today,
-                    defaults={'user': None}
-                )
-        except Exception:
-            # Race condition: another request created the record between our
-            # get and create. Fall back to fetching the existing record.
-            if user:
-                user_activity = UserActivity.objects.get(user=user, activity_date=today)
-            else:
-                user_activity = UserActivity.objects.get(ip_address=ip_address, activity_date=today)
-
-        user_activity.clicks_today += 1
-        user_activity.save(update_fields=['clicks_today'])
+        user_activity = get_or_create_user_activity(user, ip_address, today)
+        if user_activity is None:
+            return JsonResponse({'success': False, 'error': 'Could not record click'})
+        UserActivity.objects.filter(pk=user_activity.pk).update(
+            clicks_today=F('clicks_today') + 1)
         return JsonResponse({'success': True, 'session_clicks': session_clicks})
     except Exception as e:
         logger.error("tracking user click: %s", e)
@@ -2480,7 +2505,7 @@ def ajax_click_status(request):
     Never returns ad HTML prematurely.
     """
     user = request.user if request.user.is_authenticated else None
-    ip_address = request.META.get('REMOTE_ADDR')
+    ip_address = _activity_client_ip(request)
     try:
         site_settings = SiteSettings.get_settings()
         default_req = max(0, int(getattr(site_settings, 'default_clicks_required', 0) or 0))
