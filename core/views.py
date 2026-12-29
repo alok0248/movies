@@ -15615,7 +15615,8 @@ def ajax_record_play_progress(request):
     tmdb_id = data.get('tmdb_id')
     media_type = data.get('media_type', 'movie')
     title = data.get('title', '')
-    poster_path = data.get('poster_path', '')
+    from .models import clean_poster_path
+    poster_path = clean_poster_path(data.get('poster_path', ''))
     season_number = data.get('season_number')
     episode_number = data.get('episode_number')
     episode_title = data.get('episode_title', '')
@@ -17248,7 +17249,7 @@ def admin_backfill_posters(request):
         return JsonResponse({'success': False, 'message': 'POST required'})
     model = request.POST.get('model', 'both')
     limit = min(int(request.POST.get('limit', 50)), 200)
-    from .models import PlayHistory, WatchList
+    from .models import PlayHistory, WatchList, normalize_poster_path
     from django.conf import settings as _s
     import time as _time
 
@@ -17260,7 +17261,7 @@ def admin_backfill_posters(request):
             path = '/movie' if mtype == 'movie' else '/tv'
             data = client._make_request(f'{path}/{tid}')
             if data:
-                return data.get('poster_path') or '', data.get('title') or data.get('name') or ''
+                return normalize_poster_path(data.get('poster_path') or ''), data.get('title') or data.get('name') or ''
         except Exception:
             pass
         # Legacy fallbacks: settings / SiteSettings
@@ -17286,7 +17287,7 @@ def admin_backfill_posters(request):
             )
             if resp.status_code == 200:
                 d = resp.json()
-                return d.get('poster_path') or '', d.get('title') or d.get('name') or ''
+                return normalize_poster_path(d.get('poster_path') or ''), d.get('title') or d.get('name') or ''
         except Exception:
             pass
         return None, None
@@ -17607,7 +17608,7 @@ def admin_content_list(request):
 @user_passes_test(is_staff_or_superuser)
 def admin_content_add(request):
     """Add a new movie or TV show directly."""
-    from .models import TMDBMovie, TMDBTV, TMDBGenre
+    from .models import TMDBMovie, TMDBTV, TMDBGenre, cap_poster_path
 
     if request.method == 'POST':
         content_type = request.POST.get('content_type', 'movie')
@@ -17628,8 +17629,8 @@ def admin_content_add(request):
                 name=title,
                 original_name=request.POST.get('original_name', title),
                 overview=request.POST.get('overview', ''),
-                poster_path=request.POST.get('poster_path', ''),
-                backdrop_path=request.POST.get('backdrop_path', ''),
+                poster_path=cap_poster_path(request.POST.get('poster_path', '')),
+                backdrop_path=(request.POST.get('backdrop_path', '') or '')[:255],
                 first_air_date=request.POST.get('release_date', ''),
                 genres=_parse_genres(request.POST.get('genres', '')),
                 vote_average=_safe_float(request.POST.get('vote_average', '0')),
@@ -17651,8 +17652,8 @@ def admin_content_add(request):
                 title=title,
                 original_title=request.POST.get('original_name', title),
                 overview=request.POST.get('overview', ''),
-                poster_path=request.POST.get('poster_path', ''),
-                backdrop_path=request.POST.get('backdrop_path', ''),
+                poster_path=cap_poster_path(request.POST.get('poster_path', '')),
+                backdrop_path=(request.POST.get('backdrop_path', '') or '')[:255],
                 release_date=request.POST.get('release_date', ''),
                 genres=_parse_genres(request.POST.get('genres', '')),
                 vote_average=_safe_float(request.POST.get('vote_average', '0')),
@@ -17679,7 +17680,7 @@ def admin_content_add(request):
 @user_passes_test(is_staff_or_superuser)
 def admin_content_edit(request, content_type, content_id):
     """Edit an existing movie or TV show."""
-    from .models import TMDBMovie, TMDBTV
+    from .models import TMDBMovie, TMDBTV, cap_poster_path
 
     if content_type == 'tv':
         obj = get_object_or_404(TMDBTV, id=content_id)
@@ -17691,8 +17692,8 @@ def admin_content_edit(request, content_type, content_id):
             obj.name = request.POST.get('name', obj.name)
             obj.original_name = request.POST.get('original_name', obj.original_name)
             obj.overview = request.POST.get('overview', obj.overview)
-            obj.poster_path = request.POST.get('poster_path', obj.poster_path)
-            obj.backdrop_path = request.POST.get('backdrop_path', obj.backdrop_path)
+            obj.poster_path = cap_poster_path(request.POST.get('poster_path', obj.poster_path))
+            obj.backdrop_path = (request.POST.get('backdrop_path', obj.backdrop_path) or '')[:255]
             obj.first_air_date = request.POST.get('release_date', obj.first_air_date)
             obj.genres = _parse_genres(request.POST.get('genres', ''))
             obj.vote_average = _safe_float(request.POST.get('vote_average', str(obj.vote_average)))
@@ -17711,8 +17712,8 @@ def admin_content_edit(request, content_type, content_id):
             obj.title = request.POST.get('name', obj.title)
             obj.original_title = request.POST.get('original_name', obj.original_title)
             obj.overview = request.POST.get('overview', obj.overview)
-            obj.poster_path = request.POST.get('poster_path', obj.poster_path)
-            obj.backdrop_path = request.POST.get('backdrop_path', obj.backdrop_path)
+            obj.poster_path = cap_poster_path(request.POST.get('poster_path', obj.poster_path))
+            obj.backdrop_path = (request.POST.get('backdrop_path', obj.backdrop_path) or '')[:255]
             obj.release_date = request.POST.get('release_date', obj.release_date)
             obj.genres = _parse_genres(request.POST.get('genres', ''))
             obj.vote_average = _safe_float(request.POST.get('vote_average', str(obj.vote_average)))

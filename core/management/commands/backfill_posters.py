@@ -44,6 +44,7 @@ def _fetch_poster(tmdb_id, media_type):
     Falls back to the other media type when the primary lookup fails —
     app syncs sometimes store a movie ID as tv or vice versa.
     """
+    from core.models import normalize_poster_path
     api_key = _get_api_key()
     if not api_key:
         return None, None
@@ -59,7 +60,7 @@ def _fetch_poster(tmdb_id, media_type):
             )
             if resp.status_code == 200:
                 data = resp.json()
-                poster = data.get('poster_path') or ''
+                poster = normalize_poster_path(data.get('poster_path') or '')
                 title = data.get('title') or data.get('name') or ''
                 if poster or title:
                     return poster or None, title or None

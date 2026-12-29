@@ -141,7 +141,7 @@ def _backfill_from_tmdb(rows):
                 if h.title:
                     fields.append('title')
             if not h.poster_path:
-                h.poster_path = data.get('poster_path') or ''
+                h.poster_path = normalize_poster_path(data.get('poster_path') or '')
                 if h.poster_path:
                     fields.append('poster_path')
             if not h.episode_title and h.season_number is not None:
@@ -210,6 +210,31 @@ def normalize_poster_path(value):
     if len(v) > POSTER_PATH_MAX_LEN:
         return ''
     return v
+
+
+def cap_poster_path(value, max_len=POSTER_PATH_MAX_LEN):
+    """Cut a poster value to the column length so a write cannot overflow.
+
+    None stays None (the columns are nullable); everything else becomes a
+    stripped string of at most max_len characters.
+    """
+    if value is None:
+        return None
+    return str(value).strip()[:max_len]
+
+
+def clean_poster_path(value):
+    """Poster value safe for a varchar(255) column.
+
+    TMDB references become clean relative paths. Posters hosted elsewhere keep
+    their full URL (capped to the column length) so the image still loads.
+    """
+    v = cap_poster_path(value)
+    if not v:
+        return ''
+    if '://' in v and 'image.tmdb.org' not in v:
+        return v
+    return normalize_poster_path(v)
 
 
 class ContentRow(models.Model):
@@ -778,6 +803,12 @@ class WatchList(models.Model):
         except Exception:
             name = f'User #{self.user_id}'
         return f"{name} - {self.title} ({self.get_media_type_display()})"
+
+    def save(self, *args, **kwargs):
+        # Last guard for the varchar(255) poster_path column: no writer can
+        # pass a long value that MySQL rejects with "Data too long".
+        self.poster_path = clean_poster_path(self.poster_path)
+        super().save(*args, **kwargs)
 
 
 class TMDBGenre(models.Model):
@@ -2468,6 +2499,12 @@ class PlayHistory(models.Model):
         if self.season_number and self.episode_number:
             label += f" S{self.season_number}E{self.episode_number}"
         return f"{self.user.username} - {label}"
+
+    def save(self, *args, **kwargs):
+        # Last guard for the varchar(255) poster_path column: no writer can
+        # pass a long value that MySQL rejects with "Data too long".
+        self.poster_path = clean_poster_path(self.poster_path)
+        super().save(*args, **kwargs)
 
     @classmethod
     def update_or_create_unique(cls, defaults=None, **lookup):
