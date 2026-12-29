@@ -1354,6 +1354,11 @@ class AndroidApp(models.Model):
         help_text=("Last day requests WITHOUT a per-user token (X-User-Token) are accepted from this app. "
                    "After it, users of token-less builds must update; empty means no deadline set.")
     )
+    sync_min_build = models.PositiveIntegerField(
+        default=0,
+        help_text=("Oldest app build allowed to call POST /api/user/sync. Older builds get "
+                   "HTTP 426 update_required before any sync work starts. 0 = no minimum (off).")
+    )
     # --- Client (device) checks on this app's API traffic ------------------
     # These are evaluated on every API request and written to the validation
     # log, but nothing is refused until strict_client_validation is switched

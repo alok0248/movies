@@ -13024,6 +13024,36 @@ def _remote_config_payload(android_app=None, build_number=0):
     return payload
 
 
+def _sync_build_refused(request, app_match, body):
+    """426 for an app build older than the app's sync_min_build (0 = off).
+
+    Old builds retry /api/user/sync in a loop over HTTP and every full sync is
+    heavy, so they are turned away before any user data is read or written.
+    The JSON body follows the update_required answer of the config endpoint,
+    so the app can show the update prompt and the download link.
+    """
+    min_build = int(getattr(app_match, 'sync_min_build', 0) or 0)
+    if min_build <= 0:
+        return None
+    build, _version_name = version_identity(
+        request, body.get('buildNumber') or request.headers.get('X-Android-Build') or '')
+    # An unreadable build (0) is never matched, the same rule the content rules use.
+    if build <= 0 or build >= min_build:
+        return None
+    payload = {
+        'status': 'update_required',
+        'code': 'update_required',
+        'message': 'This app version is too old. Please update the app to keep using your account.',
+        'retryable': False,
+        'min_build': min_build,
+        'your_build': build,
+    }
+    if getattr(app_match, 'apk_file', None):
+        payload['apk_url'] = request.build_absolute_uri(
+            reverse('apk_download', args=[app_match.id]))
+    return JsonResponse(payload, status=426)
+
+
 @_guard_android_api_errors
 @csrf_exempt
 @require_http_methods(["POST"])
@@ -13037,6 +13067,10 @@ def api_user_sync(request):
         body = json.loads(request.body)
     except (json.JSONDecodeError, ValueError):
         return JsonResponse({'status': 'error', 'message': 'Invalid JSON body'}, status=400)
+
+    build_err = _sync_build_refused(request, app_match, body)
+    if build_err:
+        return build_err
 
     email = body.get('email', '').strip().lower()
     if not email:
@@ -19381,6 +19415,9 @@ def android_app_settings(request, app_id):
             app_obj.sync_ip_max_per_minute = _admin_int(
                 request.POST.get('sync_ip_max_per_minute'),
                 app_obj.sync_ip_max_per_minute, 1, 6000)
+            app_obj.sync_min_build = _admin_int(
+                request.POST.get('sync_min_build'),
+                app_obj.sync_min_build, 0, 2147483647)
             app_obj.log_collection_enabled = request.POST.get('log_collection_enabled') == 'on'
             app_obj.is_active = request.POST.get('is_active') == 'on'
             app_obj.allowed_endpoint = (request.POST.get('allowed_endpoint') or '').strip()[:500]

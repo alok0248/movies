@@ -57,6 +57,12 @@
                     <input id="sync_ip_max_per_minute" type="number" min="1" max="6000"
                            name="sync_ip_max_per_minute" value="{{ selected_app.sync_ip_max_per_minute }}">
                 </div>
+                <div class="adm-field">
+                    <label for="sync_min_build">Minimum sync build (0 = off)</label>
+                    <input id="sync_min_build" type="number" min="0"
+                           name="sync_min_build" value="{{ selected_app.sync_min_build }}">
+                    <div class="as-sub">Older builds get HTTP 426 update_required on /api/user/sync and do no sync work.</div>
+                </div>
             </div>
 
             <div class="as-sect mt-4 mb-1"><i class="fas fa-door-open text-warning"></i> Version gate</div>
