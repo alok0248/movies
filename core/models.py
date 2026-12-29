@@ -3025,12 +3025,18 @@ class UserCloudData(models.Model):
         # Load the user's play history once and apply all changes in memory,
         # then write back with bulk_create/bulk_update. The old code ran one
         # SELECT and one save() per progress entry (thousands per sync).
+        bulk_fields = [
+            'media_type', 'title', 'poster_path', 'episode_title',
+            'duration_seconds', 'total_duration_seconds', 'completed',
+            'last_played_at',
+        ]
         existing_ph = list(
             PlayHistory.objects.filter(user=self.user)
             .order_by('-last_played_at', '-id')
         )
         by_key = {}
         duplicate_pks = []
+        orig_values = {}
         for row in existing_ph:
             key = (row.tmdb_id, row.media_type,
                    row.season_number, row.episode_number)
@@ -3038,6 +3044,8 @@ class UserCloudData(models.Model):
                 duplicate_pks.append(row.pk)
             else:
                 by_key[key] = row
+                orig_values[row.pk] = tuple(
+                    getattr(row, f) for f in bulk_fields)
         if duplicate_pks:
             for start in range(0, len(duplicate_pks), 500):
                 PlayHistory.objects.filter(
@@ -3213,18 +3221,19 @@ class UserCloudData(models.Model):
                         dirty_rows[row.pk] = row
                 _apply_defaults(row, defaults)
 
-        # Bulk write everything touched in this sync.
-        bulk_fields = [
-            'media_type', 'title', 'poster_path', 'episode_title',
-            'duration_seconds', 'total_duration_seconds', 'completed',
-            'last_played_at',
-        ]
+        # Bulk write everything whose final values differ from the rows we
+        # loaded. An entry may be marked dirty mid-loop and then reset by a
+        # later entry for the same key, so compare final values here.
         if dirty_rows:
-            rows_to_update = list(dirty_rows.values())
-            for row in rows_to_update:
+            rows_to_update = []
+            for row in dirty_rows.values():
                 row.poster_path = clean_poster_path(row.poster_path)
-            PlayHistory.objects.bulk_update(
-                rows_to_update, bulk_fields, batch_size=500)
+                values = tuple(getattr(row, f) for f in bulk_fields)
+                if values != orig_values.get(row.pk):
+                    rows_to_update.append(row)
+            if rows_to_update:
+                PlayHistory.objects.bulk_update(
+                    rows_to_update, bulk_fields, batch_size=500)
         if new_rows:
             for row in new_rows:
                 row.poster_path = clean_poster_path(row.poster_path)
