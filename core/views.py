@@ -17856,16 +17856,8 @@ def _history_calendar_payload(user_ids, year, month):
     end = (start + timedelta(days=32)).replace(day=1)
     qs = PlayHistory.objects.filter(user_id__in=user_ids, last_played_at__gte=start, last_played_at__lt=end)
 
-    # Lazy backfill: fetch missing titles/posters from TMDB so the
-    # calendar always shows display data.
-    missing = qs.filter(
-        models.Q(title='') | models.Q(title__isnull=True)
-    ).exclude(tmdb_id__lte=0)[:20]
-    if missing:
-        from core.models import _backfill_from_tmdb
-        _backfill_from_tmdb(list(missing))
-        # Refresh the queryset so the loop picks up new data
-        qs = PlayHistory.objects.filter(user_id__in=user_ids, last_played_at__gte=start, last_played_at__lt=end)
+    # Missing titles/posters are filled by the scheduled backfill_posters
+    # job, not while a page request waits on TMDB.
 
     days = {}
     items = []

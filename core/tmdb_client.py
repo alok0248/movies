@@ -1081,6 +1081,7 @@ class TMDBClient:
 
         import time as _time
         keys_to_try = max(len(self.api_keys) * 2, 2)  # Try each key up to 2x
+        self.last_status_code = None
 
         for attempt in range(keys_to_try):
             api_key = self._get_next_api_key()
@@ -1094,6 +1095,11 @@ class TMDBClient:
             try:
                 # Use a fresh connection for each attempt to avoid stale sockets
                 response = self.session.get(url, params=request_params, timeout=(5, 15))
+                self.last_status_code = response.status_code
+                if response.status_code == 404:
+                    # A missing id will not appear on another key: fail once,
+                    # with no retry and no sleep.
+                    return {'page': 1, 'results': [], 'total_pages': 0, 'total_results': 0}
                 if response.status_code == 429:
                     print(f"TMDB rate limit hit for key on {endpoint}, rotating key")
                     _time.sleep(2 + attempt)

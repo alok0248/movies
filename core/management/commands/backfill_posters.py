@@ -42,14 +42,17 @@ def _fetch_poster(tmdb_id, media_type):
     """Fetch poster_path from TMDB for a movie or TV show.
 
     Falls back to the other media type when the primary lookup fails —
-    app syncs sometimes store a movie ID as tv or vice versa.
+    app syncs sometimes store a movie ID as tv or vice versa. Returns
+    (poster, title, not_found) where not_found means every tried type
+    answered 404.
     """
     from core.models import normalize_poster_path
     api_key = _get_api_key()
     if not api_key:
-        return None, None
+        return None, None, False
 
     types = [media_type, 'movie' if media_type != 'movie' else 'tv']
+    all_404 = True
     for mtype in types:
         path = '/movie' if mtype == 'movie' else '/tv'
         try:
@@ -59,14 +62,17 @@ def _fetch_poster(tmdb_id, media_type):
                 timeout=8,
             )
             if resp.status_code == 200:
+                all_404 = False
                 data = resp.json()
                 poster = normalize_poster_path(data.get('poster_path') or '')
                 title = data.get('title') or data.get('name') or ''
                 if poster or title:
-                    return poster or None, title or None
+                    return poster or None, title or None, False
+            elif resp.status_code != 404:
+                all_404 = False
         except Exception:
-            pass
-    return None, None
+            all_404 = False
+    return None, None, all_404
 
 
 class Command(BaseCommand):
@@ -92,20 +98,28 @@ class Command(BaseCommand):
             self._backfill_watchlist(dry_run, limit)
 
     def _backfill_play_history(self, dry_run, limit):
-        from core.models import PlayHistory
+        from core.models import (PlayHistory, record_tmdb_backfill_miss,
+                                 tmdb_backfill_missed_keys)
 
         qs = PlayHistory.objects.filter(
             models.Q(poster_path='') | models.Q(poster_path__isnull=True)
             | models.Q(title='') | models.Q(title__isnull=True)
         ).exclude(tmdb_id__lte=0)[:limit]
 
-        total = qs.count()
+        rows = list(qs)
+        total = len(rows)
+        missed = tmdb_backfill_missed_keys((r.media_type, r.tmdb_id) for r in rows)
         self.stdout.write(f'\nPlayHistory: {total} rows missing poster')
         updated = 0
         skipped = 0
 
-        for h in qs:
-            poster, title = _fetch_poster(h.tmdb_id, h.media_type)
+        for h in rows:
+            if (str(h.media_type or 'movie'), int(h.tmdb_id)) in missed:
+                skipped += 1
+                continue
+            poster, title, not_found = _fetch_poster(h.tmdb_id, h.media_type)
+            if not_found and not dry_run:
+                record_tmdb_backfill_miss(h.media_type, h.tmdb_id, '404')
             changed = []
             if title and not h.title:
                 if not dry_run:
@@ -132,20 +146,28 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f'PlayHistory: {updated} updated, {skipped} skipped'))
 
     def _backfill_watchlist(self, dry_run, limit):
-        from core.models import WatchList
+        from core.models import (WatchList, record_tmdb_backfill_miss,
+                                 tmdb_backfill_missed_keys)
 
         qs = WatchList.objects.filter(
             models.Q(poster_path='') | models.Q(poster_path__isnull=True)
             | models.Q(title='') | models.Q(title__isnull=True)
         ).exclude(tmdb_id__lte=0)[:limit]
 
-        total = qs.count()
+        rows = list(qs)
+        total = len(rows)
+        missed = tmdb_backfill_missed_keys((r.media_type, r.tmdb_id) for r in rows)
         self.stdout.write(f'\nWatchList: {total} rows missing poster')
         updated = 0
         skipped = 0
 
-        for w in qs:
-            poster, title = _fetch_poster(w.tmdb_id, w.media_type)
+        for w in rows:
+            if (str(w.media_type or 'movie'), int(w.tmdb_id)) in missed:
+                skipped += 1
+                continue
+            poster, title, not_found = _fetch_poster(w.tmdb_id, w.media_type)
+            if not_found and not dry_run:
+                record_tmdb_backfill_miss(w.media_type, w.tmdb_id, '404')
             changed = []
             if title and not w.title:
                 if not dry_run:

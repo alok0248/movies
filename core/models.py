@@ -1,4 +1,4 @@
-from django.db import IntegrityError, models
+from django.db import IntegrityError, models, router, transaction
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.utils.text import slugify
@@ -120,10 +120,14 @@ def _backfill_from_tmdb(rows):
     """Fetch missing title+poster from TMDB for a batch of PlayHistory rows.
 
     Uses the project's TMDBClient (which reads API keys from the TMDBApiKey
-    model) so it works on any server without credentials.json.
+    model) so it works on any server without credentials.json. Rows whose
+    (media_type, tmdb_id) recently returned 404 are skipped so invalid app
+    ids are not retried over and over.
     """
+    rows = list(rows or [])
     if not rows:
         return
+    missed = tmdb_backfill_missed_keys((h.media_type, h.tmdb_id) for h in rows)
     try:
         from core.tmdb_client import TMDBClient
         client = TMDBClient()
@@ -131,8 +135,14 @@ def _backfill_from_tmdb(rows):
         return
     for h in rows:
         try:
+            key = (str(h.media_type or 'movie'), int(h.tmdb_id))
+            if key in missed or h.tmdb_id <= 0:
+                continue
             path = '/movie' if h.media_type == 'movie' else '/tv'
             data = client._make_request(f'{path}/{h.tmdb_id}')
+            if getattr(client, 'last_status_code', None) == 404:
+                record_tmdb_backfill_miss(h.media_type, h.tmdb_id, '404')
+                continue
             if not data:
                 continue
             fields = []
@@ -2557,6 +2567,70 @@ class PlayHistory(models.Model):
         return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+class TMDBBackfillMiss(models.Model):
+    """A TMDB lookup that returned 404, so backfill jobs stop asking again.
+
+    PlayHistory rows from the app can carry a tmdb_id that does not exist on
+    TMDB. Without this record every backfill run asks TMDB again (and the API
+    client retried 404s with sleeps). Entries expire after 30 days so an id
+    that was added later is tried again.
+    """
+    media_type = models.CharField(max_length=10, default='movie')
+    tmdb_id = models.IntegerField()
+    reason = models.CharField(max_length=20, blank=True, default='404')
+    last_attempt_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        unique_together = (('media_type', 'tmdb_id'),)
+        verbose_name = 'TMDB backfill miss'
+        verbose_name_plural = 'TMDB backfill misses'
+
+    def __str__(self):
+        return '%s %s (%s)' % (self.media_type, self.tmdb_id, self.reason)
+
+
+TMDB_BACKFILL_MISS_TTL_DAYS = 30
+
+
+def tmdb_backfill_missed_keys(pairs):
+    """Set of (media_type, tmdb_id) pairs that recently returned 404."""
+    wanted = set()
+    for media_type, tmdb_id in pairs or ():
+        try:
+            wanted.add((str(media_type or 'movie'), int(tmdb_id)))
+        except (TypeError, ValueError):
+            continue
+    if not wanted:
+        return set()
+    from datetime import timedelta
+    cutoff = timezone.now() - timedelta(days=TMDB_BACKFILL_MISS_TTL_DAYS)
+    recent = set(
+        TMDBBackfillMiss.objects
+        .filter(last_attempt_at__gte=cutoff,
+                tmdb_id__in={tid for _, tid in wanted})
+        .values_list('media_type', 'tmdb_id')
+    )
+    return {p for p in wanted if p in recent}
+
+
+def record_tmdb_backfill_miss(media_type, tmdb_id, reason='404'):
+    """Remember that TMDB had no data for this id (best effort)."""
+    try:
+        rid = int(tmdb_id)
+    except (TypeError, ValueError):
+        return
+    if rid <= 0:
+        return
+    try:
+        TMDBBackfillMiss.objects.update_or_create(
+            media_type=str(media_type or 'movie'), tmdb_id=rid,
+            defaults={'reason': (reason or '404')[:20],
+                      'last_attempt_at': timezone.now()},
+        )
+    except Exception:
+        pass
+
+
 class UserProfile(models.Model):
     """Extended profile fields for web users (photo, phone, bio, etc.)."""
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile', db_constraint=False)
@@ -2948,26 +3022,62 @@ class UserCloudData(models.Model):
                     row.save()
 
         # --- Playback progress -> PlayHistory ---
+        # Load the user's play history once and apply all changes in memory,
+        # then write back with bulk_create/bulk_update. The old code ran one
+        # SELECT and one save() per progress entry (thousands per sync).
+        existing_ph = list(
+            PlayHistory.objects.filter(user=self.user)
+            .order_by('-last_played_at', '-id')
+        )
+        by_key = {}
+        duplicate_pks = []
+        for row in existing_ph:
+            key = (row.tmdb_id, row.media_type,
+                   row.season_number, row.episode_number)
+            if key in by_key:
+                duplicate_pks.append(row.pk)
+            else:
+                by_key[key] = row
+        if duplicate_pks:
+            for start in range(0, len(duplicate_pks), 500):
+                PlayHistory.objects.filter(
+                    pk__in=duplicate_pks[start:start + 500]).delete()
+        new_rows = []
+        dirty_rows = {}
+
+        def _mark_dirty(row):
+            if row.pk is not None:
+                dirty_rows[row.pk] = row
+
+        def _int_id(value):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+
         cloud_progress = self.playback_progress or {}
         for key, entry in cloud_progress.items():
             if not isinstance(entry, dict):
                 continue
-            mid = entry.get('mediaId')
-            if not mid:
+            mid = _int_id(entry.get('mediaId'))
+            if mid is None:
                 # Try parsing from key: movie_550, movie_550_-1_-1, tv_123_2_3
                 parts = key.split('_')
                 if len(parts) >= 2:
-                    try:
-                        mid = int(parts[1])
-                    except (ValueError, TypeError):
-                        continue
-                else:
+                    mid = _int_id(parts[1])
+                if mid is None:
                     continue
             is_tv = entry.get('isTv', False)
             if not is_tv and key.startswith('tv_'):
                 is_tv = True
-            season = entry.get('season', -1)
-            episode = entry.get('episode', -1)
+            try:
+                season = int(entry.get('season', -1))
+            except (TypeError, ValueError):
+                season = -1
+            try:
+                episode = int(entry.get('episode', -1))
+            except (TypeError, ValueError):
+                episode = -1
             # Parse season/episode from key if not in entry
             if season < 0 or episode < 0:
                 parts = key.split('_')
@@ -3005,12 +3115,21 @@ class UserCloudData(models.Model):
                 defaults['title'] = title_val
             if poster_val:
                 defaults['poster_path'] = poster_val
-            PlayHistory.update_or_create_unique(
-                defaults=defaults,
-                user=self.user, tmdb_id=mid, media_type=media_type,
-                season_number=season if season >= 0 else None,
-                episode_number=episode if episode >= 0 else None,
-            )
+            season_number = season if season >= 0 else None
+            episode_number = episode if episode >= 0 else None
+            lookup_key = (mid, media_type, season_number, episode_number)
+            row = by_key.get(lookup_key)
+            if row is None:
+                row = PlayHistory(
+                    user=self.user, tmdb_id=mid, media_type=media_type,
+                    season_number=season_number, episode_number=episode_number,
+                )
+                by_key[lookup_key] = row
+                new_rows.append(row)
+            else:
+                _mark_dirty(row)
+            for field_name, value in defaults.items():
+                setattr(row, field_name, value)
 
         # --- Watch history -> PlayHistory metadata (title/poster/season/episode) ---
         # The app's watchHistory entries carry the display metadata (title,
@@ -3020,8 +3139,8 @@ class UserCloudData(models.Model):
         for h in (self.watch_history or []):
             if not isinstance(h, dict):
                 continue
-            h_mid = h.get('tmdbId') or h.get('mediaId') or h.get('id')
-            if not h_mid:
+            h_mid = _int_id(h.get('tmdbId') or h.get('mediaId') or h.get('id'))
+            if h_mid is None:
                 continue
             h_is_tv = bool(h.get('isTv'))
             h_season = h.get('lastSeasonNumber', h.get('season', -1))
@@ -3050,59 +3169,77 @@ class UserCloudData(models.Model):
             if watched_at is not None:
                 defaults['last_played_at'] = watched_at
             # Match an existing row first (exact season/episode, then the base
-            # movie/show row) so this never duplicates PlayHistory entries.
-            # The playback-progress loop may have created the row with the
-            # wrong media_type (e.g. 'movie' for a TV episode), so also
-            # look for rows with the opposite type and fix them.
+            # movie/show row) in the in-memory index. The playback-progress
+            # loop may have created the row with the wrong media_type (e.g.
+            # 'movie' for a TV episode), so also look for rows with the
+            # opposite type and fix them.
             h_type = 'tv' if h_is_tv else 'movie'
             other_type = 'movie' if h_type == 'tv' else 'tv'
-            row = PlayHistory.objects.filter(
-                user=self.user, tmdb_id=h_mid, media_type=h_type,
-                season_number=h_season_final, episode_number=h_episode_final,
-            ).first()
+            row = by_key.get((h_mid, h_type, h_season_final, h_episode_final))
             if row is None and h_season_final is not None:
-                row = PlayHistory.objects.filter(
-                    user=self.user, tmdb_id=h_mid, media_type=h_type,
-                    season_number=None, episode_number=None,
-                ).first()
+                row = by_key.get((h_mid, h_type, None, None))
             # Fallback: try the opposite media_type (playback-progress may
             # have stored a TV episode as 'movie').
             if row is None and h_season_final is not None:
-                row = PlayHistory.objects.filter(
-                    user=self.user, tmdb_id=h_mid, media_type=other_type,
-                    season_number=h_season_final, episode_number=h_episode_final,
-                ).first()
+                row = by_key.get((h_mid, other_type, h_season_final, h_episode_final))
             if row is None and h_season_final is not None:
-                row = PlayHistory.objects.filter(
-                    user=self.user, tmdb_id=h_mid, media_type=other_type,
-                    season_number=None, episode_number=None,
-                ).first()
+                row = by_key.get((h_mid, other_type, None, None))
             if row is None:
-                PlayHistory.update_or_create_unique(
-                    defaults=defaults,
+                row = PlayHistory(
                     user=self.user, tmdb_id=h_mid, media_type=h_type,
                     season_number=h_season_final, episode_number=h_episode_final,
                 )
+                by_key[(h_mid, h_type, h_season_final, h_episode_final)] = row
+                new_rows.append(row)
             else:
-                for f, v in defaults.items():
-                    setattr(row, f, v)
+                _mark_dirty(row)
                 # Fix wrong media_type so the badge and link are correct.
                 if row.media_type != h_type:
+                    old_key = (row.tmdb_id, row.media_type,
+                               row.season_number, row.episode_number)
+                    if by_key.get(old_key) is row:
+                        del by_key[old_key]
                     row.media_type = h_type
-                row.save()
+                    new_key = (row.tmdb_id, row.media_type,
+                               row.season_number, row.episode_number)
+                    by_key.setdefault(new_key, row)
+            for field_name, value in defaults.items():
+                setattr(row, field_name, value)
 
-        # --- Auto-backfill missing titles/posters from TMDB ---
-        # After both loops, some rows may still have empty title or no poster
-        # (the app's playbackProgress doesn't carry them).  Fetch from TMDB
-        # in a single batch so the calendar, history, and detail pages always
-        # have display data.
-        missing = PlayHistory.objects.filter(
-            user=self.user,
-        ).filter(
-            models.Q(title='') | models.Q(title__isnull=True)
-        ).exclude(tmdb_id__lte=0)[:3]
-        if missing:
-            _backfill_from_tmdb(list(missing))
+        # Bulk write everything touched in this sync.
+        bulk_fields = [
+            'media_type', 'title', 'poster_path', 'episode_title',
+            'duration_seconds', 'total_duration_seconds', 'completed',
+            'last_played_at',
+        ]
+        if dirty_rows:
+            rows_to_update = list(dirty_rows.values())
+            for row in rows_to_update:
+                row.poster_path = clean_poster_path(row.poster_path)
+            PlayHistory.objects.bulk_update(
+                rows_to_update, bulk_fields, batch_size=500)
+        if new_rows:
+            for row in new_rows:
+                row.poster_path = clean_poster_path(row.poster_path)
+            db_alias = router.db_for_write(PlayHistory)
+            try:
+                with transaction.atomic(using=db_alias):
+                    PlayHistory.objects.bulk_create(new_rows, batch_size=500)
+            except IntegrityError:
+                # A concurrent sync inserted one of these keys first; fall
+                # back to the duplicate-safe per-row upsert.
+                for row in new_rows:
+                    upsert_defaults = {
+                        f: getattr(row, f) for f in bulk_fields
+                        if f != 'media_type'
+                    }
+                    PlayHistory.update_or_create_unique(
+                        defaults=upsert_defaults,
+                        user=self.user, tmdb_id=row.tmdb_id,
+                        media_type=row.media_type,
+                        season_number=row.season_number,
+                        episode_number=row.episode_number,
+                    )
 
     def sync_from_web_models(self):
         """Pull web WatchList + PlayHistory into cloud data."""
