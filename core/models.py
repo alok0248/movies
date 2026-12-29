@@ -3045,8 +3045,13 @@ class UserCloudData(models.Model):
         new_rows = []
         dirty_rows = {}
 
-        def _mark_dirty(row):
-            if row.pk is not None:
+        def _apply_defaults(row, defaults):
+            changed = False
+            for field_name, value in defaults.items():
+                if getattr(row, field_name) != value:
+                    setattr(row, field_name, value)
+                    changed = True
+            if changed and row.pk is not None:
                 dirty_rows[row.pk] = row
 
         def _int_id(value):
@@ -3126,10 +3131,10 @@ class UserCloudData(models.Model):
                 )
                 by_key[lookup_key] = row
                 new_rows.append(row)
+                for field_name, value in defaults.items():
+                    setattr(row, field_name, value)
             else:
-                _mark_dirty(row)
-            for field_name, value in defaults.items():
-                setattr(row, field_name, value)
+                _apply_defaults(row, defaults)
 
         # --- Watch history -> PlayHistory metadata (title/poster/season/episode) ---
         # The app's watchHistory entries carry the display metadata (title,
@@ -3191,8 +3196,9 @@ class UserCloudData(models.Model):
                 )
                 by_key[(h_mid, h_type, h_season_final, h_episode_final)] = row
                 new_rows.append(row)
+                for field_name, value in defaults.items():
+                    setattr(row, field_name, value)
             else:
-                _mark_dirty(row)
                 # Fix wrong media_type so the badge and link are correct.
                 if row.media_type != h_type:
                     old_key = (row.tmdb_id, row.media_type,
@@ -3203,8 +3209,9 @@ class UserCloudData(models.Model):
                     new_key = (row.tmdb_id, row.media_type,
                                row.season_number, row.episode_number)
                     by_key.setdefault(new_key, row)
-            for field_name, value in defaults.items():
-                setattr(row, field_name, value)
+                    if row.pk is not None:
+                        dirty_rows[row.pk] = row
+                _apply_defaults(row, defaults)
 
         # Bulk write everything touched in this sync.
         bulk_fields = [
