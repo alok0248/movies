@@ -245,20 +245,25 @@ def device_activity(request):
                         .annotate(total=Sum('online_seconds'))
                         .values_list('device_id', 'total'))
 
-    live = {hb.device_id: hb for hb in
-            UserHeartbeat.objects.exclude(device_id='')}
+    # One device can have several heartbeat rows (an old guest session, the
+    # account that signed in later). Oldest first so the newest row wins.
+    live = {}
+    for hb in UserHeartbeat.objects.exclude(device_id='').order_by('last_seen_at'):
+        live[hb.device_id] = hb
 
     # The heartbeat carries the version the device is running right now; the
     # account's device rows keep the last version it was seen with, and the
     # synced profile is the last resort for devices that stopped reporting
-    # before heartbeats started recording one.
+    # before heartbeats started recording one. Newest row wins in each map.
     version_by_device = {}
-    for dev_id, version in AccountDevice.objects.exclude(app_version='') \
-            .values_list('device_id', 'app_version'):
+    for dev_id, version in (AccountDevice.objects.exclude(app_version='')
+            .order_by('last_seen_at').values_list('device_id', 'app_version')):
         version_by_device[dev_id] = version
-    version_by_email = {
-        email: (version, build) for email, version, build in
-        SyncedUser.objects.exclude(email='').values_list('email', 'app_version', 'build_number')}
+    version_by_email = {}
+    for email, version, build in (SyncedUser.objects.exclude(email='')
+            .order_by('last_synced_at')
+            .values_list('email', 'app_version', 'build_number')):
+        version_by_email[email] = (version, build)
 
     devices = []
     now = timezone.now()

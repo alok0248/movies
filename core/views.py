@@ -4877,7 +4877,9 @@ def android_app_dashboard(request, app_id=None):
 
     # Latest heartbeat per email — powers the Online/Offline badge and the live
     # device / app-version columns in the inline Users & Blocking table.
-    hb_map = {h.email: h for h in UserHeartbeat.objects.all()}
+    hb_map = {}
+    for h in UserHeartbeat.objects.all().order_by('last_seen_at'):
+        hb_map[h.email] = h
 
     # ---- Build health -----------------------------------------------------
     # AndroidAppBuildLog keeps one row per build per day, so a week of them
@@ -5117,11 +5119,25 @@ def android_app_users_full(request, app_id):
     # to which account (the badge counts devices with none, and the devices /
     # visits tabs label each device with its account).
 
+    # Newest row wins per device: one phone can have an old guest row and the
+    # account that signed in later. Guests only fill devices with no account.
     email_by_device = {}
-    for email, dev_id in SyncedUser.objects.exclude(device_id='').values_list('email', 'device_id'):
+    for email, dev_id in (SyncedUser.objects.exclude(device_id='')
+                          .exclude(email__endswith='@device.local')
+                          .order_by('last_synced_at')
+                          .values_list('email', 'device_id')):
         if dev_id:
-            email_by_device.setdefault(dev_id, email)
-    for email, dev_id in UserHeartbeat.objects.exclude(device_id='').values_list('email', 'device_id'):
+            email_by_device[dev_id] = email
+    for email, dev_id in (UserHeartbeat.objects.exclude(device_id='')
+                          .exclude(email__endswith='@device.local')
+                          .order_by('last_seen_at')
+                          .values_list('email', 'device_id')):
+        if dev_id:
+            email_by_device[dev_id] = email
+    for email, dev_id in (SyncedUser.objects.exclude(device_id='')
+                          .filter(email__endswith='@device.local')
+                          .order_by('last_synced_at')
+                          .values_list('email', 'device_id')):
         if dev_id:
             email_by_device.setdefault(dev_id, email)
     linked_device_ids = list(email_by_device)
@@ -5216,17 +5232,32 @@ def android_app_users_full(request, app_id):
             for prof in profiles:
                 synced_by_email.setdefault(prof.email, prof)
 
+            # One device can carry several rows: an old guest profile and the
+            # account that signed in on the same phone later, or an old heartbeat
+            # from before an update. The newest row describes the phone now;
+            # taking the last row of an unordered query kept the oldest guest row
+            # and showed its old version for ever.
+            def _ts(value):
+                return value or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+
+            def _profile_rank(p):
+                is_guest = (p.email or '').lower().endswith('@device.local')
+                return (0 if is_guest else 1, _ts(p.last_synced_at))
+
             entries = {}
             for prof in profiles:
-                if prof.device_id:
-                    entries.setdefault(prof.device_id, {})['profile'] = prof
-                else:
-                    # An account with no device id would otherwise exist only on
-                    # a table this page no longer has.
-                    entries.setdefault('acct-%d' % prof.pk, {})['profile'] = prof
+                key = prof.device_id or ('acct-%d' % prof.pk)
+                item = entries.setdefault(key, {})
+                current = item.get('profile')
+                if current is None or _profile_rank(prof) > _profile_rank(current):
+                    item['profile'] = prof
             for beat in heartbeats:
-                if beat.device_id:
-                    entries.setdefault(beat.device_id, {})['heartbeat'] = beat
+                if not beat.device_id:
+                    continue
+                item = entries.setdefault(beat.device_id, {})
+                current = item.get('heartbeat')
+                if current is None or _ts(beat.last_seen_at) > _ts(current.last_seen_at):
+                    item['heartbeat'] = beat
             for install in all_devices:
                 entries.setdefault(install.account_key or install.user_id, {}).setdefault(
                     'installs', []).append(install)
@@ -5296,7 +5327,8 @@ def android_app_users_full(request, app_id):
                     'verified': bool(prof.is_email_verified) if prof else False,
                     'auth_provider': (prof.auth_provider or '') if prof else '',
                     'google': bool(prof.google_sub) if prof else False,
-                    'app_version': (prof.app_version or '') if prof else '',
+                    'app_version': (((beat.app_version if beat else '') or '')
+                                    or ((prof.app_version or '') if prof else '')),
                     'build_number': prof.build_number if prof else None,
                     'last_sync': prof.last_synced_at if prof else None,
                     'joined': prof.created_at if prof else None,
@@ -5735,27 +5767,31 @@ def android_app_users_full(request, app_id):
             wanted_ids = {d.user_id for d in devices.values() if d.user_id}
             wanted_ids |= {d.account_key for d in devices.values() if d.account_key}
             if wanted_ids:
+                # Oldest first so the newest row for an install overwrites the
+                # older guest rows that share the same device id.
                 for install_id, ver in (UserHeartbeat.objects
                                         .filter(device_id__in=wanted_ids)
                                         .exclude(app_version='')
+                                        .order_by('last_seen_at')
                                         .values_list('device_id', 'app_version')):
                     if install_id and ver:
                         version_by_install[install_id] = ver
                 for install_id, ver, code in (SyncedUser.objects
                                         .filter(device_id__in=wanted_ids)
                                         .exclude(app_version='')
+                                        .order_by('last_synced_at')
                                         .values_list('device_id', 'app_version',
                                                      'build_number')):
                     if install_id and ver:
-                        version_by_install.setdefault(install_id, ver)
+                        version_by_install[install_id] = ver
                     if install_id and code:
-                        build_by_install.setdefault(install_id, code)
-                # Ordered oldest first so the newest sighting of an install
-                # (there is one row per build) is the one that stays.
+                        build_by_install[install_id] = code
+                # One row per build; newest first so setdefault keeps the newest
+                # sighting, and it only fills installs with no sync/heartbeat row.
                 for install_id, ver, code in (AppVersionDevice.objects
                                         .filter(android_app=selected_app,
                                                 device_id__in=wanted_ids)
-                                        .order_by('last_seen')
+                                        .order_by('-last_seen')
                                         .values_list('device_id', 'version_name',
                                                      'build_code')):
                     if not install_id:
@@ -5763,7 +5799,7 @@ def android_app_users_full(request, app_id):
                     if ver:
                         version_by_install.setdefault(install_id, ver)
                     if code:
-                        build_by_install[install_id] = code
+                        build_by_install.setdefault(install_id, code)
 
             # Location is read from the geo cache. Addresses it has never seen
             # would show as blank, which reads as broken rather than uncached,
@@ -10922,7 +10958,9 @@ def admin_subscribers(request):
 
     # Build lookup maps for registration and plan info
     user_map = {u.email.lower(): u for u in User.objects.exclude(email='').exclude(email__isnull=True)}
-    synced_map = {s.email.lower(): s for s in SyncedUser.objects.exclude(email='').exclude(email__isnull=True)}
+    synced_map = {}
+    for s in SyncedUser.objects.exclude(email='').exclude(email__isnull=True).order_by('last_synced_at'):
+        synced_map[s.email.lower()] = s
 
     # Annotate each subscriber with user info
     sub_list = []
@@ -14912,7 +14950,9 @@ def synced_users_list(request):
         users = users.filter(_channel_q(channel))
     # Latest heartbeat per user, keyed by email, so the table can show online
     # status, platform, app version and real-time activity.
-    hb_map = {h.email: h for h in UserHeartbeat.objects.all()}
+    hb_map = {}
+    for h in UserHeartbeat.objects.all().order_by('last_seen_at'):
+        hb_map[h.email] = h
     return render(request, 'core/synced_users_list.html', {
         'users': users,
         'total': total,
